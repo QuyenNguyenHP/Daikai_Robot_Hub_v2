@@ -25,6 +25,11 @@ TURN_SPEED_RAD_S = 1.0       # Left/right turn angular velocity magnitude.
 # Internal alias used by the movement command table.
 TURN_SPEED = TURN_SPEED_RAD_S
 
+# Keep a full gait-sized command horizon while refreshing the target. The
+# period is a minimum wait: synchronous RPC latency also contributes to it.
+STREAM_VELOCITY_DURATION = 1.0
+STREAM_UPDATE_PERIOD = 0.05
+
 LOCOMOTION_FSM_ID = 811
 LOCOMOTION_FSM_IDS = frozenset({811, 816})
 FSM_NAMES = {
@@ -537,6 +542,7 @@ class RobotControlService:
         duration_seconds: float,
         *,
         stop_event: _typing38.Union[threading.Event, None] = None,
+        smooth: bool = False,
     ) -> _typing38.Dict[str, object]:
         """Send a bounded custom velocity command, then stop it explicitly."""
         values = (vx, vy, omega, duration_seconds)
@@ -558,13 +564,34 @@ class RobotControlService:
             self._require_locomotion(client)
             if stop_event is not None and stop_event.is_set():
                 return {"ok": True, "cancelled": True, **self.status()}
-            code = client.SetVelocity(vx, vy, omega, duration_seconds)
-            self._require_velocity_success(code, "custom velocity movement")
-            self._set_result("custom_velocity", code=code)
-            if stop_event is None:
-                time.sleep(duration_seconds)
+            if smooth:
+                # A bounded trapezoidal profile eases into and out of each
+                # autonomous segment. Cancellation skips the remaining ramp.
+                interval = 0.05
+                ramp = min(0.3, duration_seconds / 2.0)
+                started = time.monotonic()
+                while True:
+                    elapsed = time.monotonic() - started
+                    if elapsed >= duration_seconds or (stop_event is not None and stop_event.is_set()):
+                        break
+                    scale = min(1.0, (elapsed + interval / 2.0) / ramp,
+                                (duration_seconds - elapsed) / ramp)
+                    remaining = duration_seconds - elapsed
+                    code = client.SetVelocity(vx * scale, vy * scale, omega * scale, remaining)
+                    self._require_velocity_success(code, "custom velocity movement")
+                    delay = min(interval, remaining)
+                    if stop_event is None:
+                        time.sleep(delay)
+                    else:
+                        stop_event.wait(delay)
             else:
-                stop_event.wait(duration_seconds)
+                code = client.SetVelocity(vx, vy, omega, duration_seconds)
+                self._require_velocity_success(code, "custom velocity movement")
+                self._set_result("custom_velocity", code=code)
+                if stop_event is None:
+                    time.sleep(duration_seconds)
+                else:
+                    stop_event.wait(duration_seconds)
             code = client.SetVelocity(0.0, 0.0, 0.0, COMMAND_DURATION)
             self._require_velocity_success(code, "stop custom velocity movement")
             self._set_result("stop", code=code)
@@ -578,6 +605,66 @@ class RobotControlService:
         finally:
             self._lock.release()
         return {"ok": True, "action": "custom_velocity", **self.status()}
+
+    def stream_velocity(self, target, *, stop_event: threading.Event) -> None:
+        """Refresh bounded velocities without stopping between perception updates.
+
+        target(elapsed_seconds) returns (vx, vy, omega), or None on completion.
+        The caller must return zero for unavailable/stale perception.
+        """
+        if not self._lock.acquire(blocking=False):
+            raise RobotControlBusyError("Another robot control command is running.")
+        client = None
+        previous = (0.0, 0.0, 0.0)
+        last_tick = time.monotonic()
+        try:
+            self._require_arm_ready()
+            client = self._client_instance()
+            self._require_locomotion(client)
+            # Start with one normal ramp increment rather than a near-zero
+            # first command caused by measuring two adjacent clock reads.
+            last_tick = time.monotonic() - STREAM_UPDATE_PERIOD
+            while not stop_event.is_set():
+                now = time.monotonic()
+                dt = min(max(now - last_tick, 0.0), STREAM_VELOCITY_DURATION)
+                last_tick = now
+                desired = target(dt)
+                if desired is None or stop_event.is_set():
+                    break
+                if (len(desired) != 3 or not all(math.isfinite(v) for v in desired)
+                        or any(abs(v) > limit for v, limit in zip(desired, (LINEAR_SPEED, LATERAL_SPEED, TURN_SPEED)))):
+                    raise RobotControlError("Streaming velocity exceeds configured robot limits.")
+                velocity = []
+                for old, new, acceleration in zip(previous, desired, (0.6, 0.6, 1.5)):
+                    # Stops and speed reductions take effect immediately. Only
+                    # acceleration is limited, so obstacle braking is not delayed.
+                    if old * new < 0:
+                        value = 0.0
+                    elif abs(new) <= abs(old):
+                        value = new
+                    else:
+                        delta = acceleration * max(dt, 0.001)
+                        value = old + max(-delta, min(delta, new - old))
+                    velocity.append(value)
+                previous = tuple(velocity)
+                code = client.SetVelocity(*previous, STREAM_VELOCITY_DURATION)
+                self._require_velocity_success(code, "continuous autonomous movement")
+                self._set_result("autonomous_velocity", code=code)
+                stop_event.wait(STREAM_UPDATE_PERIOD)
+        except RobotControlError as exc:
+            self._set_result("autonomous_velocity", error=str(exc))
+            raise
+        except Exception as exc:
+            self._set_result("autonomous_velocity", error=str(exc))
+            raise RobotControlError(f"Continuous robot movement failed: {exc}") from exc
+        finally:
+            try:
+                if client is not None:
+                    code = client.SetVelocity(0.0, 0.0, 0.0, COMMAND_DURATION)
+                    self._require_velocity_success(code, "stop autonomous movement")
+                    self._set_result("stop", code=code)
+            finally:
+                self._lock.release()
 
     def mode(self) -> _typing38.Dict[str, object]:
         """Query the robot's registered FSM mode through locomotion API 7001."""

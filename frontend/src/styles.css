@@ -720,3 +720,6 @@ main.monitor-main { max-width: 1800px; padding: 24px clamp(16px, 2vw, 36px) 32px
   font: inherit;
 }
 .camera-source-select select:disabled { opacity: 0.6; }
+
+.marker-mode-select { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.marker-help { color: var(--muted); font-size: 12px; line-height: 1.6; }

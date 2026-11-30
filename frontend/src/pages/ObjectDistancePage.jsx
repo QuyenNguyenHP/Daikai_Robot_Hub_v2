@@ -34,6 +34,8 @@ export function ObjectDistancePage() {
   const [error, setError] = useState('')
   const [streamVersion, setStreamVersion] = useState(0)
   const [settings, setSettings] = useState({
+    mode: 'avoid',
+    follow_distance_m: 0.6,
     forward_steps: 2,
     max_right_turns: 10,
     clearance_m: 0.5,
@@ -135,12 +137,13 @@ export function ObjectDistancePage() {
   const running = Boolean(walk?.running)
   const event = walk?.event
   const fields = [
-    ['forward_steps', 'Forward steps', 1, 100, 1, 'steps'],
-    ['max_right_turns', 'Maximum right turns', 1, 20, 1, 'turns'],
+    ['forward_steps', 'Forward travel time', 1, 100, 1, 's'],
+    ['max_right_turns', 'Maximum turning time', 1, 20, 1, 's'],
     ['clearance_m', 'Obstacle clearance', 0.3, 5, 0.1, 'm'],
     ['forward_speed_m_s', 'Forward speed', 0.01, 0.5, 0.01, 'm/s'],
     ['turn_speed_rad_s', 'Turn speed', 0.01, 1, 0.01, 'rad/s'],
-  ]
+  ].filter(([name]) => settings.mode !== 'follow_marker' || !['forward_steps', 'max_right_turns'].includes(name))
+  if (settings.mode === 'follow_marker') fields.unshift(['follow_distance_m', 'Follow distance', 0.6, 3, 0.1, 'm'])
 
   return (
     <div className="object-distance-page">
@@ -160,18 +163,23 @@ export function ObjectDistancePage() {
 
       <section className="panel auto-walk-panel">
         <div className="auto-walk-heading">
-          <div><p className="eyebrow">ROUTE SETTINGS</p><h2>Walk and avoid obstacles</h2></div>
+          <div><p className="eyebrow">ROUTE SETTINGS</p><h2>{settings.mode === 'follow_marker' ? 'Follow the marker' : 'Walk and avoid obstacles'}</h2></div>
           <div className="auto-walk-actions">
             {running
               ? <button type="button" className="button danger" disabled={walkBusyAction === 'stop-walk' || walk?.stop_requested} onClick={stopWalk}>{walkBusyAction === 'stop-walk' || walk?.stop_requested ? 'Stopping…' : 'Stop walking'}</button>
-              : <button type="button" className="button primary" disabled={Boolean(busyAction) || Boolean(walkBusyAction) || walk?.configured === false} onClick={startWalk}>{walkBusyAction === 'start-walk' ? 'Starting…' : 'Start autonomous walk'}</button>}
+              : <button type="button" className="button primary" disabled={Boolean(busyAction) || Boolean(walkBusyAction) || walk?.configured === false} onClick={startWalk}>{walkBusyAction === 'start-walk' ? 'Starting…' : settings.mode === 'follow_marker' ? 'Start following marker' : 'Start autonomous walk'}</button>}
           </div>
         </div>
+        <div className="auto-walk-actions marker-mode-select" role="group" aria-label="Walking mode">
+          <button type="button" className={`button ${settings.mode === 'avoid' ? 'primary' : 'secondary'}`} disabled={running || Boolean(walkBusyAction)} onClick={() => setSettings((current) => ({ ...current, mode: 'avoid' }))}>Avoid obstacles</button>
+          <button type="button" className={`button ${settings.mode === 'follow_marker' ? 'primary' : 'secondary'}`} disabled={running || Boolean(walkBusyAction)} onClick={() => setSettings((current) => ({ ...current, mode: 'follow_marker' }))}>Follow the marker</button>
+        </div>
+        {settings.mode === 'follow_marker' && <p className="marker-help">ArUco DICT_4X4_50 · ID 0 · printed edge 120 mm. Face the marker toward the selected camera. The robot follows at the chosen distance, waits when the marker is lost, and blocks forward motion when the corridor is obstructed.</p>}
         <div className="auto-walk-settings">
           {fields.map(([name, label, min, max, step, unit]) => <label key={name}><span>{label}</span><div><input type="number" value={settings[name]} min={min} max={max} step={step} disabled={running || Boolean(busyAction) || Boolean(walkBusyAction)} onChange={updateSetting(name)} /><small>{unit}</small></div></label>)}
         </div>
-        <div className="auto-walk-status"><div className={`auto-walk-event ${event?.type || ''}`}><strong>{event?.message || 'Ready to start.'}</strong>{event?.distance_m != null && <span>Measured clearance: {event.distance_m.toFixed(2)} m</span>}{event?.completed_steps != null && <span>{event.completed_steps}/{event.target_steps} steps · {event.completed_turns} right turn(s)</span>}</div></div>
-        {walk?.events?.some((item) => ['step', 'turn'].includes(item.type)) && <div className="auto-walk-history">{walk.events.filter((item) => ['step', 'turn'].includes(item.type)).map((item, index) => <div className={item.type} key={`${item.type}-${index}`}><strong>{item.type === 'step' ? 'Forward' : 'Turn right'}</strong><span>{item.message} Clearance {item.distance_m.toFixed(2)} m.</span></div>)}</div>}
+        <div className="auto-walk-status"><div className={`auto-walk-event ${event?.type || ''}`}><strong>{event?.message || 'Ready to start.'}</strong>{event?.marker_distance_m != null && <><span>Marker ID 0: {event.marker_distance_m.toFixed(2)} m · target {event.target_distance_m?.toFixed(2)} m · bearing {(event.bearing_rad * 180 / Math.PI).toFixed(1)}°</span><span>Forward command: {event.commanded_forward_m_s?.toFixed(2)} m/s · corridor: {event.clearance_m == null ? 'unreliable' : `${event.clearance_m.toFixed(2)} m`}</span></>}{event?.distance_m != null && <span>Measured clearance: {event.distance_m.toFixed(2)} m</span>}{event?.completed_steps != null && <span>{event.completed_steps}/{event.target_steps} s forward · {event.completed_turns} s turning</span>}</div></div>
+        {walk?.events?.some((item) => ['step'].includes(item.type)) && <div className="auto-walk-history">{walk.events.filter((item) => ['step'].includes(item.type)).map((item, index) => <div className={item.type} key={`${item.type}-${index}`}><strong>{item.type === 'step' ? 'Forward' : 'Turn right'}</strong><span>{item.message} Clearance {item.distance_m.toFixed(2)} m.</span></div>)}</div>}
       </section>
 
       <div className="distance-camera-grid">

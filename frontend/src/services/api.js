@@ -26,7 +26,12 @@ async function request(path, options = {}) {
       const detail = payload.detail
       const message = typeof detail === 'string'
         ? detail
-        : detail?.message || `Request failed (${response.status})`
+        : Array.isArray(detail)
+          ? detail.map((issue) => {
+            const field = (issue.loc || []).filter((part) => part !== 'body').join('.')
+            return `${field || 'Request'}: ${issue.msg || 'Invalid value'}`
+          }).join('; ') || `Request failed (${response.status})`
+          : detail?.message || `Request failed (${response.status})`
       throw new Error(message)
     }
     return payload

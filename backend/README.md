@@ -576,3 +576,28 @@ separate pending states, so a monitor request does not block Stop walking.
 Distance streams detach while their stop request is pending. Camera stop
 endpoints run directly on the event loop to avoid waiting behind streaming
 thread-pool work; they only signal cancellation and return the current status.
+
+### Follow the marker
+
+In **Autonomous Walk**, select **Follow the marker**, set **Follow distance**
+(default 0.6 m), then press **Start following marker**. Use the supplied ArUco
+`DICT_4X4_50`, ID `0`, printed with a 120 mm outer black square. Both robot
+stereo and D415 use the shared metric depth pipeline: the marker size is a print
+reference, not a monocular distance calibration. OpenCV must include `cv2.aruco`.
+The left camera preview highlights the target while following.
+
+The robot turns toward the target using a continuous velocity stream refreshed
+with a 50 ms wait between synchronous RPC calls, with a 1-second expiry on each command. It stops advancing within 5 cm above the requested distance and resumes only
+once more than 10 cm above it, to avoid gait chatter from depth noise. It does
+not reverse. Forward requests use a 0.06 m/s minimum when approaching, capped
+by the selected forward speed and ramped by the shared stream. Status includes
+the requested velocity and the reason forward motion is inhibited.
+Large bearing errors or an obstructed/unreliable center corridor inhibit forward
+movement. Missing markers or invalid target depth leave it waiting stopped;
+fresh target observations resume following. Stale frames stop motion until fresh depth returns. Camera errors end the session. **Stop walking** cancels movement and releases the
+camera consumer. Follow mode runs until stopped. Obstacle avoidance uses forward/turn time
+budgets (seconds) instead of discrete movement counts.
+
+The existing `/api/robot/auto-walk/start` endpoint accepts `mode` (`avoid` or
+`follow_marker`) and `follow_distance_m` (0.6–3 m), alongside existing speed and
+clearance settings. Status/WebSocket events report marker distance and bearing.

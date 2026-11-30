@@ -657,6 +657,8 @@ class StereoClassesRequest(BaseModel):
 
 
 class AutoWalkRequest(BaseModel):
+    mode: Literal["avoid", "follow_marker"] = "avoid"
+    follow_distance_m: float = Field(default=0.6, ge=0.6, le=3.0)
     forward_steps: int = Field(default=2, ge=1, le=100)
     max_right_turns: int = Field(default=10, ge=1, le=20)
     clearance_m: float = Field(default=0.5, ge=0.3, le=5.0)

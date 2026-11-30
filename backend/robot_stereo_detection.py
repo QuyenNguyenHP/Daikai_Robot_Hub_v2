@@ -317,6 +317,7 @@ class RobotStereoDetectionService:
         self._yolo_ms = 0.0
         self._pair_delta_ms = 0.0
         self._baseline_m: _typing38.Union[float, None] = None
+        self._marker = None
         self._obstacle_distance_m: _typing38.Union[float, None] = None
 
     def _configuration_error(self, view: _typing38.Union[str, None] = None) -> _typing38.Union[str, None]:
@@ -356,6 +357,7 @@ class RobotStereoDetectionService:
             self._frame_size = None
             self._frames = dict.fromkeys(self._frames)
             self._last_frame_at = None
+            self._marker = None
             self._obstacle_distance_m = None
             self._detections = []
             self._faces = []
@@ -394,6 +396,7 @@ class RobotStereoDetectionService:
             self._last_frame_at = None
             self._fps = self._stereo_ms = self._yolo_ms = self._pair_delta_ms = 0.0
             self._device_name = None
+            self._marker = None
             self._obstacle_distance_m = None
             self._stop_event.clear()
             self._state = "loading"
@@ -727,6 +730,11 @@ class RobotStereoDetectionService:
                     self.obstacle_percentile,
                 ) if points_3d is not None else None
 
+                marker = None
+                if "autonomous_marker" in self._depth_consumers:
+                    from backend.robot_marker import detect_marker
+                    marker = detect_marker(left_rectified, points_3d, cv2, np, disparity)
+
                 detection_payload = []
                 for detection_index, detection in enumerate(cached_detections if detection_active else []):
                     x1, y1, x2, y2, name, confidence = detection
@@ -826,6 +834,13 @@ class RobotStereoDetectionService:
                         2,
                         cv2.LINE_AA,
                     )
+                if marker is not None:
+                    left_view = left_view.copy()
+                    center = tuple(int(v) for v in marker["center_px"])
+                    cv2.circle(left_view, center, 12, (0, 255, 0), 2)
+                    cv2.putText(left_view, f"ID 0: {marker['distance_m']:.2f} m",
+                                (max(0, center[0] - 60), max(20, center[1] - 20)),
+                                cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 2)
                 with self._condition:
                     output_views = set(self._active_views)
 
@@ -852,6 +867,7 @@ class RobotStereoDetectionService:
                         self._frames["right"] = right_jpeg.tobytes()
                     if "depth" in self._active_views and "depth" in output_views and depth_jpeg is not None:
                         self._frames["depth"] = depth_jpeg.tobytes()
+                    self._marker = marker
                     self._frame_size = (left_rectified.shape[1], left_rectified.shape[0])
                     self._sequence += 1
                     if points_3d is not None:
@@ -925,6 +941,7 @@ class RobotStereoDetectionService:
                 "baseline_m": self._baseline_m,
                 "calibration_path": str(self.calibration_path),
                 "obstacle_distance_m": self._obstacle_distance_m,
+                "marker": dict(self._marker) if self._marker else None,
                 "obstacle_region": self.obstacle_region,
                 "obstacle_percentile": self.obstacle_percentile,
                 "disparity_consistency_px": self.disparity_consistency_px,

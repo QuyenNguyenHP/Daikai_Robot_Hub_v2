@@ -5,7 +5,7 @@ import typing as _typing38
 import threading
 import time
 from collections import deque
-from statistics import median
+import math
 from typing import Any
 
 from backend.robot_control import RobotControlError, RobotControlService
@@ -16,8 +16,8 @@ class RobotAutoWalkError(RuntimeError):
     pass
 
 
-# Number of consecutive fresh stereo frames used for each movement decision.
-CLEARANCE_SAMPLE_FRAMES = 8
+# Maximum age of depth accepted while moving.
+DEPTH_TIMEOUT_SECONDS = 0.5
 
 
 class RobotAutoWalkService:
@@ -33,8 +33,8 @@ class RobotAutoWalkService:
         self._settings = self.default_settings()
 
     @staticmethod
-    def default_settings() -> _typing38.Dict[str, _typing38.Union[int, float]]:
-        return {"forward_steps": 2, "max_right_turns": 10, "clearance_m": 0.5, "forward_speed_m_s": 0.4, "turn_speed_rad_s": 1.0}
+    def default_settings() -> _typing38.Dict[str, _typing38.Union[int, float, str]]:
+        return {"mode": "avoid", "follow_distance_m": 0.6, "forward_steps": 2, "max_right_turns": 10, "clearance_m": 0.5, "forward_speed_m_s": 0.4, "turn_speed_rad_s": 1.0}
 
     def status(self) -> _typing38.Dict[str, Any]:
         with self._lock:
@@ -54,13 +54,14 @@ class RobotAutoWalkService:
             self._event = event
             self._events.append(dict(event))
 
-    def start(self, forward_steps: int, max_right_turns: int, clearance_m: float, forward_speed_m_s: float, turn_speed_rad_s: float) -> _typing38.Dict[str, Any]:
+    def start(self, forward_steps: int, max_right_turns: int, clearance_m: float, forward_speed_m_s: float, turn_speed_rad_s: float, mode: str = "avoid", follow_distance_m: float = 0.6) -> _typing38.Dict[str, Any]:
         with self._lock:
             if self._thread is not None and self._thread.is_alive():
                 raise RobotAutoWalkError("Autonomous walking is already running.")
             if not self.controller.network_interface:
                 raise RobotAutoWalkError("UNITREE_NETWORK_INTERFACE is not configured.")
             self._settings = {
+                "mode": mode, "follow_distance_m": follow_distance_m,
                 "forward_steps": forward_steps, "max_right_turns": max_right_turns, "clearance_m": clearance_m,
                 "forward_speed_m_s": forward_speed_m_s, "turn_speed_rad_s": turn_speed_rad_s,
             }
@@ -73,105 +74,120 @@ class RobotAutoWalkService:
             self._thread.start()
         return self.status()
 
-    def _wait_for_frame(self, after_sequence: int, timeout: float = 10.0) -> _typing38.Dict[str, Any]:
-        deadline = time.monotonic() + timeout
-        while not self._stop_event.is_set() and time.monotonic() < deadline:
+    def _run(self) -> None:
+        from backend.robot_marker import follow_velocity
+        settings = dict(self._settings)
+        following = settings.get("mode") == "follow_marker"
+        consumer = "autonomous_marker" if following else "autonomous_walk"
+        initial_sequence = int(self.detector.status().get("frame_sequence", 0))
+        sequence = initial_sequence
+        last_fresh = time.monotonic()
+        forward_seconds = turn_seconds = 0.0
+        previous_motion = "waiting"
+        blocked = False
+        last_event = None
+        following_forward = False
+
+        def publish(kind, message, **details):
+            nonlocal last_event
+            event = (kind, message, details)
+            if event != last_event:
+                self._publish(kind, message, **details)
+                last_event = event
+
+        def target(dt):
+            nonlocal sequence, last_fresh, forward_seconds, turn_seconds, previous_motion, blocked
+            nonlocal following_forward
+            now = time.monotonic()
+            if previous_motion == "forward":
+                forward_seconds += dt
+            elif previous_motion == "turn":
+                turn_seconds += dt
+            if not following and forward_seconds >= float(settings["forward_steps"]):
+                return None
             status = self.detector.status()
             if status.get("state") == "error":
                 raise RobotStereoError(str(status.get("error") or "Stereo depth error."))
-            if (status.get("connected")
-                    and int(status.get("frame_sequence", 0)) > after_sequence
-                    and status.get("depth_frame_sequence", status.get("frame_sequence")) == status.get("frame_sequence")):
-                return status
-            time.sleep(0.1)
-        if self._stop_event.is_set():
-            raise InterruptedError
-        raise RobotStereoError("Timed out waiting for a fresh stereo depth frame.")
-
-    def _measure_clearance(
-        self,
-        after_sequence: int,
-    ) -> _typing38.Tuple[float, int]:
-        """Return the median clearance from consecutive fresh stereo frames."""
-        clearances: _typing38.List[float] = []
-        sequence = after_sequence
-        for sample_number in range(1, CLEARANCE_SAMPLE_FRAMES + 1):
-            status = self._wait_for_frame(sequence)
-            sequence = int(status["frame_sequence"])
+            current = int(status.get("frame_sequence", 0))
+            depth_sequence = status.get("depth_frame_sequence")
+            if current > sequence and depth_sequence == current and status.get("connected"):
+                sequence = current
+                last_fresh = now
+            age = status.get("last_frame_age_seconds")
+            fresh = (sequence > initial_sequence and current == sequence
+                     and depth_sequence == current and status.get("connected")
+                     and isinstance(age, (float, int)) and math.isfinite(age)
+                     and 0 <= age <= DEPTH_TIMEOUT_SECONDS
+                     and now - last_fresh <= DEPTH_TIMEOUT_SECONDS)
+            if not fresh:
+                following_forward = False
+                previous_motion = "waiting"
+                publish("waiting", "Waiting stopped for fresh depth.")
+                return (0.0, 0.0, 0.0)
             distance = status.get("obstacle_distance_m")
-            if not isinstance(distance, (int, float)):
-                raise RobotStereoError(
-                    "Depth became unreliable while collecting 8 consecutive frames."
-                )
-            clearances.append(float(distance))
-            self._publish(
-                "measuring",
-                f"Measuring clearance: {sample_number}/{CLEARANCE_SAMPLE_FRAMES} frames.",
-                samples_collected=sample_number,
-                samples_required=CLEARANCE_SAMPLE_FRAMES,
-            )
-        return float(median(clearances)), sequence
-
-    def _run(self) -> None:
-        completed = turns = last_sequence = 0
-        blocked = False
-        motion_cleanup_needed = False
-        settings = dict(self._settings)
-        try:
-            self.detector.acquire_depth_consumer("autonomous_walk")
-            while completed < int(settings["forward_steps"]) and not self._stop_event.is_set():
-                distance, last_sequence = self._measure_clearance(last_sequence)
-                if float(distance) < float(settings["clearance_m"]):
-                    if turns >= int(settings["max_right_turns"]):
-                        self._publish(
-                            "blocked",
-                            f"Still blocked after {turns} right turn attempts. Robot stopped.",
-                            completed_steps=completed,
-                            target_steps=settings["forward_steps"],
-                            completed_turns=turns,
-                            distance_m=round(float(distance), 3),
-                        )
-                        blocked = True
-                        break
-                    turns += 1
-                    motion_cleanup_needed = True
-                    self.controller.execute_velocity(0.0, 0.0, -float(settings["turn_speed_rad_s"]), 1.0, stop_event=self._stop_event)
-                    motion_cleanup_needed = False
-                    if self._stop_event.is_set():
-                        raise InterruptedError
-                    self._publish("turn", f"Right turn {turns} completed.", completed_steps=completed, target_steps=settings["forward_steps"], completed_turns=turns, distance_m=round(float(distance), 3))
+            valid = isinstance(distance, (int, float)) and math.isfinite(distance) and distance > 0
+            if following:
+                marker = status.get("marker")
+                previous_motion = "waiting"
+                if marker is None:
+                    following_forward = False
+                    publish("searching", "Marker ID 0 not visible or depth unreliable. Waiting stopped.")
+                    return (0.0, 0.0, 0.0)
+                vx, omega = follow_velocity(marker, distance if valid else None, settings,
+                                            moving=following_forward)
+                following_forward = vx > 0
+                if vx:
+                    message = "Approaching marker ID 0."
+                elif not valid:
+                    message = "Forward motion blocked: corridor depth unreliable."
+                elif distance < float(settings["clearance_m"]):
+                    message = "Forward motion blocked: obstacle in travel corridor."
+                elif abs(marker["bearing_rad"]) > 0.25:
+                    message = "Aligning with marker before moving forward."
                 else:
-                    motion_cleanup_needed = True
-                    self.controller.execute_velocity(float(settings["forward_speed_m_s"]), 0.0, 0.0, 1.0, stop_event=self._stop_event)
-                    motion_cleanup_needed = False
-                    if self._stop_event.is_set():
-                        raise InterruptedError
-                    completed += 1
-                    self._publish("step", f"Forward step {completed}/{settings['forward_steps']} completed.", completed_steps=completed, target_steps=settings["forward_steps"], completed_turns=turns, distance_m=round(float(distance), 3))
-                last_sequence = int(self.detector.status().get("frame_sequence", last_sequence))
-                # Do not keep the UI in "Stop walking" after the final step.
-                if completed < int(settings["forward_steps"]):
-                    self._stop_event.wait(0.6)
+                    message = "Holding follow distance."
+                publish("following", message,
+                        marker_distance_m=round(marker["distance_m"], 3),
+                        bearing_rad=round(marker["bearing_rad"], 3),
+                        target_distance_m=settings["follow_distance_m"],
+                        clearance_m=round(distance, 3) if valid else None,
+                        commanded_forward_m_s=round(vx, 3),
+                        commanded_turn_rad_s=round(omega, 3))
+                return (vx, 0.0, omega)
+            if not valid:
+                previous_motion = "waiting"
+                publish("waiting", "Depth unreliable. Waiting stopped.")
+                return (0.0, 0.0, 0.0)
+            details = dict(completed_steps=min(int(forward_seconds), int(settings["forward_steps"])),
+                           target_steps=settings["forward_steps"],
+                           completed_turns=int(turn_seconds), distance_m=round(distance, 3))
+            # Hysteresis prevents forward/turn oscillation near the threshold.
+            threshold = float(settings["clearance_m"]) + (0.1 if previous_motion == "turn" else 0.0)
+            if distance < threshold:
+                if turn_seconds >= float(settings["max_right_turns"]):
+                    blocked = True
+                    publish("blocked", "Turn time limit reached. Robot stopped.", **details)
+                    return None
+                previous_motion = "turn"
+                publish("turn", "Turning right while checking depth.", **details)
+                return (0.0, 0.0, -float(settings["turn_speed_rad_s"]))
+            previous_motion = "forward"
+            publish("walking", "Walking continuously while checking depth.", **details)
+            return (float(settings["forward_speed_m_s"]), 0.0, 0.0)
+
+        try:
+            self.detector.acquire_depth_consumer(consumer)
+            self.controller.stream_velocity(target, stop_event=self._stop_event)
             if self._stop_event.is_set():
                 self._publish("stopped", "Autonomous walk stopped.")
             elif not blocked:
-                self._publish("complete", f"Completed {completed} forward steps.")
-        except InterruptedError:
-            self._publish("stopped", "Autonomous walk stopped.")
+                self._publish("complete", "Autonomous walk completed.")
         except Exception as exc:
             with self._lock:
                 self._error = str(exc)
             self._publish("error", f"Autonomous walk stopped: {exc}")
         finally:
-            # execute_velocity already sends an explicit stop after every
-            # successful bounded movement. Retry only when movement raised
-            # before confirming that stop, avoiding a duplicate final RPC.
-            if motion_cleanup_needed:
-                try:
-                    self.controller.execute("stop")
-                except RobotControlError:
-                    pass
-            self.detector.release_depth_consumer("autonomous_walk")
+            self.detector.release_depth_consumer(consumer)
 
     def stop(self) -> _typing38.Dict[str, Any]:
         self._stop_event.set()

@@ -211,32 +211,35 @@ The color of one pixel should not be interpreted as the clearance result. Cleara
 
 ## 9. Autonomous Walk decision
 
-For every movement decision, Autonomous Walk collects `8` consecutive fresh stereo frames. Each frame produces one spatially filtered `obstacle_distance_m` value using the reliable-cell procedure above. All eight values must be valid.
-
-The temporal clearance used for the decision is:
-
-```text
-median(clearance frame 1 ... clearance frame 8)
-```
-
-The median suppresses occasional high or low measurements without allowing one noisy frame to control the movement. If any of the eight consecutive frames has unreliable depth, or a fresh frame times out, the robot stops instead of guessing.
-
-The decision is:
+Autonomous Walk uses the latest spatially filtered `obstacle_distance_m`
+while walking. It no longer collects eight frames or pauses between steps.
+A single control session refreshes velocity with a 50 ms wait between synchronous RPC calls, with each
+command expiring after 1 second unless refreshed. The controller ramps up
+speed and applies reductions or zero targets immediately.
 
 ```text
-clearance unavailable
-    → stop with an error
+Depth missing, invalid, disconnected, mismatched or older than 0.5 seconds
+    → command zero; wait for fresh reliable depth
 
-clearance < configured obstacle-clearance threshold
-    → turn right for one bounded movement
+Clearance below configured threshold
+    → stop forward motion and turn right while continuing depth checks
 
-clearance >= configured obstacle-clearance threshold
-    → move forward for one bounded movement
+Clearance clear (threshold + 0.1 m when leaving a turn)
+    → walk forward continuously
 ```
 
-If the path remains blocked after `Maximum right turns`, Autonomous Walk stops and reports a blocked state.
+A sequence watchdog also rejects frozen frames even if their reported age is
+incorrectly zero. Camera errors end the session. Cancellation and all control
+exit paths send a final zero-velocity command and release the control lock.
 
-Frames captured during the movement are not immediately used for the next decision. After each non-final movement, the service waits `0.6 seconds` and then collects eight new frames.
+`Forward travel time` limits accumulated commanded forward time in seconds;
+`Maximum turning time` limits accumulated commanded turning time in seconds.
+The API retains the names `forward_steps` and `max_right_turns` for compatibility,
+but these now represent time budgets, not stop/start movement counts. Time
+waiting for usable depth is excluded. These budgets are not odometry.
+
+Follow-marker mode uses the same continuous stream, stopping on marker loss
+and resuming from fresh observations without a stop after each update.
 
 ## 10. Tuning guidance
 
