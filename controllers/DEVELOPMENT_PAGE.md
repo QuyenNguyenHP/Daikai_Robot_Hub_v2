@@ -41,3 +41,10 @@ opposite controller switch. During unknown ownership, actions stay disabled;
 handover remains locked until the required state is confirmed.
 
 Takeover requires a fresh firmware FSM query reporting exactly 0 (Zero Torque). Damping (FSM 1), busy/stale queries, and unknown states keep the button and API locked. Shutdown uses the same Passive gate.
+
+Development handover observers poll the newest LowState/LowCmd sample at 20 Hz
+with native DDS KeepLast(1)/BestEffort. Do not replace them with per-packet
+Python ChannelSubscriber callbacks: LowState can arrive near 1 kHz and delay
+RPC delivery in the shared participant. A lowcmd sample is timestamped when
+observed, so polling delays conservatively extend the quiet-channel interval.
+Observers are closed during backend shutdown.

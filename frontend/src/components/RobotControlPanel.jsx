@@ -122,7 +122,7 @@ export function RobotControlPanel() {
       setStatus(result)
       if (action === 'enable') setControlLocked(false)
     } catch (error) {
-      if (!MOVEMENT_ACTIONS.has(action)) setControlError(error.message)
+      setControlError(error.message)
     } finally {
       requestInFlight.current = false
       setBusyAction('')
@@ -243,9 +243,10 @@ export function RobotControlPanel() {
                 onClick={() => send(action)}
                 title={label}
                 aria-label={label}
+                aria-busy={busyAction === action}
               >
                 <strong><HudIcon name={symbol} /></strong>
-                <span>{label}</span>
+                <span>{busyAction === action ? 'Sending…' : label}</span>
               </button>
             ) : <span key={`moving-empty-${index}`} />
           ))}

@@ -1,5 +1,7 @@
 # Backend Guide
 
+> Before changing DDS telemetry or robot RPC handling, read [DDS_RESPONSIVENESS.md](DDS_RESPONSIVENESS.md) for the `3104` incident, subscriber-rate constraints, and regression checks.
+
 This folder contains the FastAPI backend for **Daikai Robot Hub**. It supports
 two image sources while keeping one shared face-recognition pipeline:
 

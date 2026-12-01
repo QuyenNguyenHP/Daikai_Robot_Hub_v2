@@ -78,6 +78,13 @@ class RobotControlService:
         self._mode_confirmed_at = None
         self._state_lock = threading.Lock()
         self._client = None
+        self._fsm_client = None
+        self._mode_client = None
+        self._fsm_generation = 0
+        self._last_command_timing_ms = {}
+        self._arm_list_client = None
+        self._arm_list_lock = threading.Lock()
+        self._arm_actions_read_at = None
         self._arm_client = None
         self._arm_actions = {}
         self._arm_action_ready_at = 0.0
@@ -113,7 +120,8 @@ class RobotControlService:
                 "process_id": os.getpid(),
                 "configured": bool(self.network_interface),
                 "initialized": self._client is not None,
-                "busy": self._command_gate.locked() or (self._lock.locked() and not self._mode_query_active.is_set()),
+                "busy": self._command_gate.locked() or self._lock.locked(),
+                "last_command_timing_ms": dict(self._last_command_timing_ms),
                 "arm_actions": [{"id": key, "name": name} for key, name in sorted(self._arm_actions.items())],
                 "arm_action_wait_seconds": self._arm_action_wait_seconds,
                 "arm_action_cooldown_seconds": round(max(0.0, self._arm_action_ready_at - time.monotonic()), 1),
@@ -141,6 +149,10 @@ class RobotControlService:
     def _client_instance(self):
         if self._client is not None:
             return self._client
+        self._client = self._create_loco_client()
+        return self._client
+
+    def _create_loco_client(self):
         if not self.network_interface:
             raise RobotControlError("UNITREE_NETWORK_INTERFACE is not configured.")
 
@@ -163,12 +175,15 @@ class RobotControlService:
                 f"Could not initialize the Unitree locomotion client: {exc}"
             ) from exc
 
-        self._client = client
         return client
 
     def _arm_client_instance(self):
         if self._arm_client is not None:
             return self._arm_client
+        self._arm_client = self._create_arm_client()
+        return self._arm_client
+
+    def _create_arm_client(self, timeout=10.0):
         if not self.network_interface:
             raise RobotControlError("UNITREE_NETWORK_INTERFACE is not configured.")
         try:
@@ -177,9 +192,8 @@ class RobotControlService:
             with UNITREE_DDS_INIT_LOCK:
                 ChannelFactoryInitialize(0, self.network_interface)
                 client = G1ArmActionClient()
-                client.SetTimeout(10.0)
+                client.SetTimeout(timeout)
                 client.Init()
-            self._arm_client = client
             return client
         except Exception as exc:
             raise RobotControlError(f"Could not initialize the arm-action client: {exc}") from exc
@@ -206,19 +220,25 @@ class RobotControlService:
         self._collect_arm_actions(payload, actions)
         with self._state_lock:
             self._arm_actions = actions
+            self._arm_actions_read_at = time.monotonic()
         return actions
 
     def available_arm_actions(self) -> _typing38.Dict[str, object]:
-        if not self._lock.acquire(blocking=False):
-            raise RobotControlBusyError("Another robot control command is running.")
+        # Discovery is read-only: never take the movement/command lock.
+        with self._state_lock:
+            recent = self._arm_actions_read_at is not None and time.monotonic() - self._arm_actions_read_at < 30.0
+        if recent or not self._arm_list_lock.acquire(blocking=False):
+            return self.status()
         try:
-            self._read_arm_actions(self._arm_client_instance())
+            if self._arm_list_client is None:
+                self._arm_list_client = self._create_arm_client(timeout=3.0)
+            self._read_arm_actions(self._arm_list_client)
         except RobotControlError:
             raise
         except Exception as exc:
             raise RobotControlError(f"Could not read arm actions: {exc}") from exc
         finally:
-            self._lock.release()
+            self._arm_list_lock.release()
         return self.status()
 
     def _require_arm_ready(self) -> None:
@@ -240,7 +260,7 @@ class RobotControlService:
                 raise RobotControlStateError("This action is not advertised by the robot firmware. Refresh the action list.")
             action_name = actions[action_id]
             client = self._client_instance()
-            fsm_id = self._fsm_id(client)
+            fsm_id = self._fsm_id()
             self._set_fsm_state(fsm_id)
             if fsm_id != LOCOMOTION_FSM_ID:
                 raise RobotControlStateError("Arm actions require locomotion FSM 811. Enable locomotion first.")
@@ -264,8 +284,20 @@ class RobotControlService:
             self._lock.release()
         return {"ok": True, "action_id": action_id, "action_name": action_name, **self.status()}
 
+    def _fsm_id(self) -> int:
+        # Read responses use a separate SDK client from motion writes. Never
+        # authorize motion from cached FSM state if this live query fails.
+        if self._fsm_client is None:
+            self._fsm_client = self._create_loco_client()
+        return self._read_fsm_id(self._fsm_client)
+
+    def _mode_fsm_id(self):
+        if self._mode_client is None:
+            self._mode_client = self._create_loco_client()
+        return self._read_fsm_id(self._mode_client)
+
     @staticmethod
-    def _fsm_id(client) -> int:
+    def _read_fsm_id(client):
         try:
             from unitree_sdk2py.r1.loco.r1_loco_api import (
                 ROBOT_API_ID_LOCO_GET_FSM_ID,
@@ -288,7 +320,7 @@ class RobotControlService:
     def _require_locomotion(self, client) -> None:
         # Query the robot instead of relying only on local state. The backend
         # may have started while the robot was already in locomotion mode.
-        fsm_id = self._fsm_id(client)
+        fsm_id = self._fsm_id()
         self._set_fsm_state(fsm_id)
         if fsm_id not in LOCOMOTION_FSM_IDS:
             raise RobotControlStateError(
@@ -299,6 +331,7 @@ class RobotControlService:
     def _set_fsm_state(self, fsm_id: int) -> None:
         with self._state_lock:
             self._last_fsm_id = fsm_id
+            self._fsm_generation += 1
             self._mode_confirmed_at = None
             self._locomotion_started = fsm_id in LOCOMOTION_FSM_IDS
             if self._locomotion_started:
@@ -405,15 +438,12 @@ class RobotControlService:
     ) -> _typing38.Dict[str, object]:
         if not self._command_gate.acquire(blocking=False):
             raise RobotControlBusyError("Another robot control command is running.")
-        # Reserve priority over new status polls. Wait only for an in-flight
-        # read RPC (client timeout is 3s), never queue behind a motion command.
-        acquired = self._lock.acquire(blocking=False)
-        if not acquired and self._mode_query_active.is_set():
-            acquired = self._lock.acquire(timeout=4.0)
-        if not acquired:
+        if not self._lock.acquire(blocking=False):
             self._command_gate.release()
             raise RobotControlBusyError("Another robot control command is running.")
 
+        command_started = time.monotonic()
+        timing = {}
         details: _typing38.Dict[str, object] = {}
         try:
             if action not in {"stop", "disable", "stance", "zero_torque", "crankshaft_stop"}:
@@ -475,7 +505,7 @@ class RobotControlService:
                 self._require_velocity_success(code, action)
 
             elif action == "lie_to_stand":
-                fsm_id = self._fsm_id(client)
+                fsm_id = self._fsm_id()
                 self._set_fsm_state(fsm_id)
                 if fsm_id not in {0, 1}:
                     raise RobotControlStateError(
@@ -527,9 +557,17 @@ class RobotControlService:
                 code = 0
 
             elif action in VELOCITY_COMMANDS:
-                self._require_locomotion(client)
+                check_started = time.monotonic()
+                try:
+                    self._require_locomotion(client)
+                finally:
+                    timing['fsm_check'] = round((time.monotonic() - check_started) * 1000, 1)
                 vx, vy, omega = VELOCITY_COMMANDS[action]
-                code = client.SetVelocity(vx, vy, omega, COMMAND_DURATION)
+                send_started = time.monotonic()
+                try:
+                    code = client.SetVelocity(vx, vy, omega, COMMAND_DURATION)
+                finally:
+                    timing['velocity_rpc'] = round((time.monotonic() - send_started) * 1000, 1)
                 self._require_velocity_success(code, action)
 
             else:
@@ -544,6 +582,9 @@ class RobotControlService:
             self._set_result(action, error=message)
             raise RobotControlError(message) from exc
         finally:
+            timing['total'] = round((time.monotonic() - command_started) * 1000, 1)
+            with self._state_lock:
+                self._last_command_timing_ms = timing
             self._lock.release()
             self._command_gate.release()
         return {"ok": True, "action": action, **details, **self.status()}
@@ -681,45 +722,49 @@ class RobotControlService:
                 self._lock.release()
 
     def mode(self) -> _typing38.Dict[str, object]:
-        """Poll FSM without starving a pending operator command."""
-        def cached():
+        """Read background FSM on its own client without holding command locks."""
+        def cached(force_stale=False):
             with self._state_lock:
                 fsm_id = self._last_fsm_id
                 confirmed_at = self._mode_confirmed_at
-            busy = self._command_gate.locked() or (
-                self._lock.locked() and not self._mode_query_active.is_set()
-            )
+            busy = self._command_gate.locked() or self._lock.locked()
             fresh = confirmed_at is not None and time.monotonic() - confirmed_at < 2.0
-            return self._mode_payload(fsm_id, control_busy=busy, stale=busy or not fresh)
+            return self._mode_payload(fsm_id, control_busy=busy, stale=force_stale or busy or not fresh)
 
         snapshot = cached()
-        if not snapshot["stale"]:
+        if not snapshot['stale']:
             return snapshot
-        if self._command_gate.locked() or not self._mode_poll_lock.acquire(blocking=False):
+        if self._command_gate.locked() or self._lock.locked() or not self._mode_poll_lock.acquire(blocking=False):
             return cached()
         self._mode_query_active.set()
-        acquired = False
+        with self._state_lock:
+            generation = self._fsm_generation
         try:
-            acquired = self._lock.acquire(blocking=False)
-            if not acquired:
-                self._mode_query_active.clear()
-                return cached()
-            if self._command_gate.locked():
-                return cached()
-            client = self._client_instance()
-            fsm_id = self._fsm_id(client)
-            self._set_fsm_state(fsm_id)
+            fsm_id = self._mode_fsm_id()
+            # A result started before an operator command must not overwrite
+            # that command's newer state or reauthorize handover from old data.
             with self._state_lock:
-                self._mode_confirmed_at = time.monotonic()
-            return self._mode_payload(fsm_id, control_busy=False, stale=False)
+                unchanged = generation == self._fsm_generation
+            if not unchanged or self._command_gate.locked() or self._lock.locked():
+                return cached(force_stale=True)
+            # Commit under the same lock as command state updates.
+            with self._state_lock:
+                if generation != self._fsm_generation:
+                    commit = False
+                else:
+                    self._last_fsm_id = fsm_id
+                    self._locomotion_started = fsm_id in LOCOMOTION_FSM_IDS
+                    if self._locomotion_started:
+                        self._preferred_locomotion_fsm_id = fsm_id
+                    self._mode_confirmed_at = time.monotonic()
+                    commit = True
+            return self._mode_payload(fsm_id, control_busy=False, stale=False) if commit else cached(force_stale=True)
         except RobotControlError:
             raise
         except Exception as exc:
             raise RobotControlError(f"FSM mode query failed: {exc}") from exc
         finally:
             self._mode_query_active.clear()
-            if acquired:
-                self._lock.release()
             self._mode_poll_lock.release()
 
     def stop(self) -> None:

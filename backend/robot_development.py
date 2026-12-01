@@ -7,6 +7,7 @@ import threading
 import time
 
 from backend.robot_control import FSM_NAMES
+from backend.telemetry_subscriber import LatestTelemetrySubscriber
 from backend.unitree_dds import UNITREE_DDS_INIT_LOCK
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -43,7 +44,7 @@ class DevelopmentService:
             return
         if not self.interface:
             raise RuntimeError('UNITREE_NETWORK_INTERFACE is not configured.')
-        from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelSubscriber
+        from unitree_sdk2py.core.channel import ChannelFactoryInitialize
         from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import MotionSwitcherClient
         from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowCmd_, LowState_
         with UNITREE_DDS_INIT_LOCK:
@@ -53,8 +54,12 @@ class DevelopmentService:
             msc.Init()
             switcher = module.Switcher(msc, self.binary, 12.0)
             for topic, kind, callback in [('rt/lowstate', LowState_, switcher.on_state), ('rt/lowcmd', LowCmd_, switcher.on_cmd)]:
-                subscriber = ChannelSubscriber(topic, kind)
-                subscriber.Init(callback, 10)
+                # LowState is near 1 kHz. Keep the latest sample in native DDS;
+                # callbacks on every sample can starve RPC response delivery.
+                # Delayed observation of lowcmd remains conservative for the
+                # quiet-channel check: the timestamp moves later, never earlier.
+                subscriber = LatestTelemetrySubscriber(topic, kind, interval=0.05)
+                subscriber.Init(callback)
                 self.subscribers.append(subscriber)
             self.switcher = switcher
         time.sleep(1.0)
@@ -157,5 +162,10 @@ class DevelopmentService:
             self.lock.release()
 
     def shutdown(self):
-        if self.switcher and (self.switcher.process is not None or self.switcher.return_pending):
-            self.execute('firmware')
+        try:
+            if self.switcher and (self.switcher.process is not None or self.switcher.return_pending):
+                self.execute('firmware')
+        finally:
+            for subscriber in self.subscribers:
+                subscriber.Close()
+            self.subscribers.clear()

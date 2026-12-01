@@ -20,6 +20,7 @@ class RobotArmActionTests(unittest.TestCase):
         self.arm.ExecuteAction.return_value = 0
         self.service._client_instance = Mock(return_value=self.loco)
         self.service._arm_client_instance = Mock(return_value=self.arm)
+        self.service._create_arm_client = Mock(return_value=self.arm)
         self.service._fsm_id = Mock(return_value=811)
 
     def test_discovers_all_firmware_actions_without_moving(self):
@@ -64,8 +65,8 @@ class RobotArmActionTests(unittest.TestCase):
         try:
             with self.assertRaises(RobotControlBusyError):
                 self.service.execute_arm_action(7)
-            with self.assertRaises(RobotControlBusyError):
-                self.service.available_arm_actions()
+            self.service.available_arm_actions()
+            self.arm.ExecuteAction.assert_not_called()
         finally:
             self.service._lock.release()
         self.service._polishing_thread = Mock()

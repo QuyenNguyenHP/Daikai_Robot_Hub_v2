@@ -23,7 +23,7 @@ class LatestTelemetrySubscriber:
                     handler(message)
                 self.stop_event.wait(self.interval)
 
-        self.thread = threading.Thread(target=poll, name="imu-latest", daemon=True)
+        self.thread = threading.Thread(target=poll, name="dds-latest", daemon=True)
         self.thread.start()
 
     def Close(self):

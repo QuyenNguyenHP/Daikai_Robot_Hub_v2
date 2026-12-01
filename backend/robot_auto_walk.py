@@ -166,7 +166,7 @@ class RobotAutoWalkService:
             if distance < threshold:
                 if turn_seconds >= float(settings["max_right_turns"]):
                     blocked = True
-                    publish("blocked", "Turn time limit reached. Robot stopped.", **details)
+                    publish("blocked", f"Cumulative turn limit ({settings['max_right_turns']} s) reached; clearance {distance:.2f} m is below {threshold:.2f} m. Robot stopped.", **details)
                     return None
                 previous_motion = "turn"
                 publish("turn", "Turning right while checking depth.", **details)

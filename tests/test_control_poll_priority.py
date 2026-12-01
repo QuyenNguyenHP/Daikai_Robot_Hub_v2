@@ -7,41 +7,35 @@ from backend.robot_control import RobotControlService, RobotControlBusyError, Ro
 
 
 class PollPriorityTests(unittest.TestCase):
-    def test_zero_torque_waits_for_poll_and_blocks_new_polls(self):
+    def test_zero_torque_does_not_wait_for_poll_or_get_overwritten(self):
         service = RobotControlService('test')
         client = Mock()
         client.SetFsmId.return_value = 0
         service._client = client
         entered, release = threading.Event(), threading.Event()
 
-        def read(_):
+        def read():
             entered.set()
             if not release.wait(2):
                 raise RuntimeError('test timeout')
             return 4
 
-        service._fsm_id = Mock(side_effect=read)
+        service._mode_fsm_id = Mock(side_effect=read)
         with concurrent.futures.ThreadPoolExecutor() as pool:
             poll = pool.submit(service.mode)
             self.assertTrue(entered.wait(1))
             self.assertFalse(service.status()['busy'])
-            command = pool.submit(service.execute, 'zero_torque')
-            # Gate is held throughout the waiting command.
-            for _ in range(1000):
-                if service._command_gate.locked():
-                    break
-                threading.Event().wait(.001)
-            self.assertTrue(service._command_gate.locked())
-            result = service.mode()
-            self.assertTrue(result['stale'])
-            self.assertTrue(result['control_busy'])
-            service._fsm_id.assert_called_once()
-            with self.assertRaises(RobotControlBusyError):
-                service.execute('zero_torque')
-            client.SetFsmId.assert_not_called()
-            release.set()
-            poll.result(2)
-            self.assertTrue(command.result(2)['ok'])
+            try:
+                command = pool.submit(service.execute, 'zero_torque')
+                self.assertTrue(command.result(1)['ok'])
+                client.SetFsmId.assert_called_once_with(0)
+                self.assertEqual(service.status()['last_fsm_id'], 0)
+            finally:
+                release.set()
+            old_poll = poll.result(2)
+            self.assertTrue(old_poll['stale'])
+            self.assertEqual(old_poll['fsm_id'], 0)
+            self.assertEqual(service.status()['last_fsm_id'], 0)
         client.SetFsmId.assert_called_once_with(0)
         self.assertFalse(service._lock.locked())
         self.assertFalse(service._command_gate.locked())
@@ -57,12 +51,12 @@ class PollPriorityTests(unittest.TestCase):
         from unittest.mock import patch
         service = RobotControlService('test')
         service._client = Mock()
-        service._fsm_id = Mock(return_value=0)
+        service._mode_fsm_id = Mock(return_value=0)
         with patch('backend.robot_control.time.monotonic', return_value=10):
             self.assertFalse(service.mode()['stale'])
             self.assertFalse(service.mode()['stale'])
-        service._fsm_id.assert_called_once()
-        service._fsm_id.side_effect = RobotControlError('timeout')
+        service._mode_fsm_id.assert_called_once()
+        service._mode_fsm_id.side_effect = RobotControlError('timeout')
         with patch('backend.robot_control.time.monotonic', return_value=13):
             with self.assertRaises(RobotControlError):
                 service.mode()
@@ -72,7 +66,7 @@ class PollPriorityTests(unittest.TestCase):
     def test_poll_error_releases_locks(self):
         service = RobotControlService('test')
         service._client = Mock()
-        service._fsm_id = Mock(side_effect=RobotControlError('timeout'))
+        service._mode_fsm_id = Mock(side_effect=RobotControlError('timeout'))
         with self.assertRaises(RobotControlError):
             service.mode()
         self.assertFalse(service._lock.locked())
