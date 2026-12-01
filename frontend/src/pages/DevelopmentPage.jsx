@@ -46,7 +46,8 @@ export default function DevelopmentPage() {
       <p className="eyebrow">DEVELOPMENT</p>
       <h1>Development</h1>
       <p>Switch control between Unitree firmware and R1 Control.</p>
-      <p className="development-status" role="status">Control: <strong>{status?.owner === 'r1_control' ? 'R1 Control' : status?.owner === 'firmware' ? 'Firmware' : 'Unconfirmed'}</strong> · State: {status?.state || 'UNKNOWN'}</p>
+      <p className="development-status" role="status">Control: <strong>{status?.owner === 'r1_control' ? 'R1 Control' : status?.owner === 'firmware' ? 'Firmware' : 'Unconfirmed'}</strong> · State: {status?.state || 'UNKNOWN'}{status?.state_stale && ' (last known · awaiting confirmation)'}</p>
+      {status?.state_error && <p role="status">FSM update unavailable: {status.state_error}</p>}
       <p>Support the robot with a gantry and put firmware in Zero Torque (FSM 0) before handing over. Keep the remote emergency stop ready.</p>
       <label><input type="checkbox" checked={supported} onChange={e => setSupported(e.target.checked)} /> Robot is supported and ready for handover</label>
       <p>Use R1 Control requires Firmware in Zero Torque (FSM 0). Return to Firmware requires R1 Control in Passive.</p>

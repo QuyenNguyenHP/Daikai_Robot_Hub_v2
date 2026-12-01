@@ -70,7 +70,9 @@ from backend.robot_auto_walk import RobotAutoWalkError, RobotAutoWalkService
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    app.state.robot_development = DevelopmentService(firmware_mode=lambda: app.state.robot_control.mode())
+    # Development verifies firmware through its own read-only client. Console
+    # polling must not turn a handover check into a stale/busy observation.
+    app.state.robot_development = DevelopmentService()
     app.state.robot_battery = RobotBatteryService()
     app.state.robot_imu = RobotIMUService()
     app.state.robot_control = RobotControlService()

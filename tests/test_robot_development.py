@@ -91,6 +91,29 @@ class DevelopmentTests(unittest.TestCase):
         service.firmware_mode.side_effect = RuntimeError('Query failed')
         self.assertEqual(service.status()['available_switches'], [])
 
+    def test_firmware_label_survives_missing_confirmation_without_unlocking(self):
+        from unittest.mock import patch
+        service = self.service()
+        service.switcher.process = None
+        service.switcher.mode.return_value = 'ai'
+        with patch.object(type(service.binary), 'is_file', return_value=True):
+            first = service.status()
+            self.assertEqual(first['state'], 'ZERO TORQUE')
+            self.assertFalse(first['state_stale'])
+            service.firmware_mode.return_value = dict(fsm_id=0, stale=True, control_busy=False)
+            stale = service.status()
+            self.assertEqual(stale['state'], 'ZERO TORQUE')
+            self.assertTrue(stale['state_stale'])
+            self.assertEqual(stale['available_switches'], [])
+            service.firmware_mode.side_effect = RuntimeError('timeout')
+            failed = service.status()
+            self.assertEqual(failed['state'], 'ZERO TORQUE')
+            self.assertEqual(failed['state_error'], 'timeout')
+            with service.lock:
+                busy = service.status()
+                self.assertEqual(busy['state'], 'ZERO TORQUE')
+                self.assertEqual(busy['available_switches'], [])
+
     def test_passive_and_crouch_follow_fsm(self):
         service = self.service()
         self.assertNotIn('passive', service.status()['available_actions'])

@@ -72,6 +72,10 @@ class RobotControlService:
             network_interface or os.getenv("UNITREE_NETWORK_INTERFACE", "")
         ).strip()
         self._lock = threading.Lock()
+        self._command_gate = threading.Lock()
+        self._mode_poll_lock = threading.Lock()
+        self._mode_query_active = threading.Event()
+        self._mode_confirmed_at = None
         self._state_lock = threading.Lock()
         self._client = None
         self._arm_client = None
@@ -109,7 +113,7 @@ class RobotControlService:
                 "process_id": os.getpid(),
                 "configured": bool(self.network_interface),
                 "initialized": self._client is not None,
-                "busy": self._lock.locked(),
+                "busy": self._command_gate.locked() or (self._lock.locked() and not self._mode_query_active.is_set()),
                 "arm_actions": [{"id": key, "name": name} for key, name in sorted(self._arm_actions.items())],
                 "arm_action_wait_seconds": self._arm_action_wait_seconds,
                 "arm_action_cooldown_seconds": round(max(0.0, self._arm_action_ready_at - time.monotonic()), 1),
@@ -295,6 +299,7 @@ class RobotControlService:
     def _set_fsm_state(self, fsm_id: int) -> None:
         with self._state_lock:
             self._last_fsm_id = fsm_id
+            self._mode_confirmed_at = None
             self._locomotion_started = fsm_id in LOCOMOTION_FSM_IDS
             if self._locomotion_started:
                 self._preferred_locomotion_fsm_id = fsm_id
@@ -398,7 +403,15 @@ class RobotControlService:
         speed_deg_s: float = 120.0,
         hold_seconds: float = 0.05,
     ) -> _typing38.Dict[str, object]:
-        if not self._lock.acquire(blocking=False):
+        if not self._command_gate.acquire(blocking=False):
+            raise RobotControlBusyError("Another robot control command is running.")
+        # Reserve priority over new status polls. Wait only for an in-flight
+        # read RPC (client timeout is 3s), never queue behind a motion command.
+        acquired = self._lock.acquire(blocking=False)
+        if not acquired and self._mode_query_active.is_set():
+            acquired = self._lock.acquire(timeout=4.0)
+        if not acquired:
+            self._command_gate.release()
             raise RobotControlBusyError("Another robot control command is running.")
 
         details: _typing38.Dict[str, object] = {}
@@ -532,6 +545,7 @@ class RobotControlService:
             raise RobotControlError(message) from exc
         finally:
             self._lock.release()
+            self._command_gate.release()
         return {"ok": True, "action": action, **details, **self.status()}
 
     def execute_velocity(
@@ -667,26 +681,46 @@ class RobotControlService:
                 self._lock.release()
 
     def mode(self) -> _typing38.Dict[str, object]:
-        """Query the robot's registered FSM mode through locomotion API 7001."""
-        if not self._lock.acquire(blocking=False):
-            # Mode is polled by the UI while long-running robot commands are in
-            # progress. Return the most recent observation instead of turning
-            # a harmless status poll into HTTP 409.
+        """Poll FSM without starving a pending operator command."""
+        def cached():
             with self._state_lock:
                 fsm_id = self._last_fsm_id
-            return self._mode_payload(fsm_id, control_busy=True, stale=True)
+                confirmed_at = self._mode_confirmed_at
+            busy = self._command_gate.locked() or (
+                self._lock.locked() and not self._mode_query_active.is_set()
+            )
+            fresh = confirmed_at is not None and time.monotonic() - confirmed_at < 2.0
+            return self._mode_payload(fsm_id, control_busy=busy, stale=busy or not fresh)
 
+        snapshot = cached()
+        if not snapshot["stale"]:
+            return snapshot
+        if self._command_gate.locked() or not self._mode_poll_lock.acquire(blocking=False):
+            return cached()
+        self._mode_query_active.set()
+        acquired = False
         try:
+            acquired = self._lock.acquire(blocking=False)
+            if not acquired:
+                self._mode_query_active.clear()
+                return cached()
+            if self._command_gate.locked():
+                return cached()
             client = self._client_instance()
             fsm_id = self._fsm_id(client)
             self._set_fsm_state(fsm_id)
+            with self._state_lock:
+                self._mode_confirmed_at = time.monotonic()
             return self._mode_payload(fsm_id, control_busy=False, stale=False)
         except RobotControlError:
             raise
         except Exception as exc:
             raise RobotControlError(f"FSM mode query failed: {exc}") from exc
         finally:
-            self._lock.release()
+            self._mode_query_active.clear()
+            if acquired:
+                self._lock.release()
+            self._mode_poll_lock.release()
 
     def stop(self) -> None:
         """Send a final stop during shutdown when the client was initialized."""

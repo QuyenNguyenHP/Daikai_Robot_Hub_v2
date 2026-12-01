@@ -6,6 +6,7 @@ import subprocess
 import threading
 import time
 
+from backend.robot_control import FSM_NAMES
 from backend.unitree_dds import UNITREE_DDS_INIT_LOCK
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -29,6 +30,8 @@ class DevelopmentService:
             from backend.robot_control import RobotControlService
             firmware_mode = RobotControlService().mode
         self.firmware_mode = firmware_mode
+        self._last_firmware_fsm_id = None
+        self._last_status = None
         self.switcher = None
         self.subscribers = []
         self.lock = threading.Lock()
@@ -75,28 +78,38 @@ class DevelopmentService:
         owned = alive and s.ready.is_set() and name == '' and fresh and not s.return_pending
         owner = 'r1_control' if owned else ('firmware' if name == 'ai' and not alive else 'unknown')
         firmware_fsm_id = None
+        state_error = None
         if owner == 'firmware':
             try:
                 mode = self.firmware_mode()
                 if not mode.get('stale', True) and not mode.get('control_busy', True):
                     firmware_fsm_id = mode.get('fsm_id')
-            except Exception:
-                pass  # Unknown firmware FSM never authorizes a handover.
+                    self._last_firmware_fsm_id = firmware_fsm_id
+                elif isinstance(mode.get('fsm_id'), int):
+                    self._last_firmware_fsm_id = mode['fsm_id']
+            except Exception as exc:
+                state_error = str(exc)  # Display the problem without authorizing a handover.
         switches = []
         if owner == 'firmware' and firmware_fsm_id == 0 and self.binary.is_file() and s.mode() == 'ai':
             switches = ['r1_control']
         elif owner == 'r1_control' and state == 'Passive':
             switches = ['firmware']
-        return dict(firmware_fsm_id=firmware_fsm_id, available_switches=switches, owner=owner, state=state if owned else ('ZERO TORQUE' if firmware_fsm_id == 0 else name or 'UNKNOWN'), configured=True, binary_exists=self.binary.is_file(),
+        display_state = state if owned else (FSM_NAMES.get(self._last_firmware_fsm_id, 'UNKNOWN') if owner == 'firmware' else 'UNKNOWN')
+        return dict(firmware_fsm_id=firmware_fsm_id, firmware_mode=name, state_stale=owner == 'firmware' and firmware_fsm_id is None, state_error=state_error,
+                    available_switches=switches, owner=owner, state=display_state, configured=True, binary_exists=self.binary.is_file(),
                     available_actions=[key for key, (_, sources, _) in ACTIONS.items() if owned and state in sources])
 
     def status(self):
         if not self.lock.acquire(blocking=False):
-            return dict(owner='unknown', state='TRANSITION', available_actions=[], available_switches=[], busy=True)
+            if self._last_status:
+                return dict(self._last_status, available_actions=[], available_switches=[], busy=True, state_stale=True)
+            return dict(owner='unknown', state='UNKNOWN', available_actions=[], available_switches=[], busy=True, state_stale=True)
         try:
             if self.interface:
                 self._init()
-            return self._status()
+            result = self._status()
+            self._last_status = result
+            return result
         finally:
             self.lock.release()
 
