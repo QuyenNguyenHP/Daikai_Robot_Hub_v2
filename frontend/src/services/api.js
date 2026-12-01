@@ -228,3 +228,9 @@ export function enrollFace(name, files) {
 export const setRobotCameraSource = (source) => request(
   '/api/robot/stereo/camera-source', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ source }) },
 )
+
+export const getDevelopmentStatus = () => request('/api/development/status')
+export const sendDevelopmentCommand = (action) => request('/api/development/control', {
+  method: 'POST', headers: { 'Content-Type': 'application/json' },
+  body: JSON.stringify({ action }), timeoutMs: 60000,
+})

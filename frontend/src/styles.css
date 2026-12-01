@@ -723,3 +723,19 @@ main.monitor-main { max-width: 1800px; padding: 24px clamp(16px, 2vw, 36px) 32px
 
 .marker-mode-select { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
 .marker-help { color: var(--muted); font-size: 12px; line-height: 1.6; }
+
+.development-page { display: grid; gap: 24px; max-width: 1100px; margin: 24px auto; }
+.development-page .panel { padding: 28px; }
+.development-page p { line-height: 1.6; }
+.development-page label { display: flex; align-items: center; gap: 10px; margin: 20px 0; }
+.development-buttons { display: flex; flex-wrap: wrap; gap: 12px; margin: 20px 0; }
+.development-buttons .button { min-height: 48px; padding: 12px 22px; font-size: 14px; border-radius: 10px; box-shadow: 0 3px 12px #0003; }
+.development-buttons .button:disabled { opacity: 1; background: #152235; color: #8798ae; border-color: #304158; box-shadow: none; cursor: not-allowed; }
+.development-buttons .button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 4px; }
+.development-status { display: inline-block; padding: 12px 16px; border: 1px solid var(--panel-border); border-radius: 10px; background: #14243a; }
+.development-page input[type="checkbox"] { accent-color: var(--cyan); width: 18px; height: 18px; }
+@media (max-width: 600px) { .development-buttons .button { flex: 1 1 150px; } .development-page .panel { padding: 20px; } }
+
+.development-dialog::backdrop { background: rgba(2,7,13,.8); backdrop-filter: blur(6px); }
+.development-dialog { max-width: calc(100vw - 40px); }
+.development-dialog > p:not(.eyebrow) { font-size: 16px; line-height: 1.6; }

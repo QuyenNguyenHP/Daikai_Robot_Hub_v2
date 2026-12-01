@@ -32,7 +32,11 @@ backend/           FastAPI backend, face recognition, robot control, and robot s
 frontend/          React frontend for robot camera, robot status, and control panels
 data/              images, embeddings, and metadata
 reference_script/  standalone robot test scripts
+controllers/       editable low-level R1 controller, policies, and handover script
 ```
+
+The editable R1 controller and firmware/policy handover instructions are in
+[`controllers/unitree_r1/README.md`](controllers/unitree_r1/README.md).
 
 Details for each backend Python file are in [`backend/README.md`](backend/README.md).
 Instructions for LAN access through Apache2 are in

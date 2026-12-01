@@ -1,0 +1,148 @@
+"""Web supervisor for the repository's R1 controller. No DDS activity on import."""
+import importlib.util
+import os
+from pathlib import Path
+import subprocess
+import threading
+import time
+
+from backend.unitree_dds import UNITREE_DDS_INIT_LOCK
+
+ROOT = Path(__file__).resolve().parent.parent
+CONTROLLER = ROOT / 'controllers/unitree_r1/deploy/robots/r1'
+spec = importlib.util.spec_from_file_location('r1_web_switcher', CONTROLLER / 'switch_controller.py')
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+ACTIONS = {
+    'passive': ('WEB_PASSIVE', {'FixStand'}, 'Passive'),
+    'crouch_walk': ('WEB_CROUCH_WALK', {'Velocity'}, 'Mimic_CrouchWalk'),
+    'stand': ('WEB_STAND', {'Passive', 'Velocity'}, 'FixStand'),
+    'velocity': ('WEB_VELOCITY', {'FixStand', 'Mimic_OneLeg', 'Mimic_SitChair', 'Mimic_CrouchWalk'}, 'Velocity'),
+    'one_leg': ('WEB_ONE_LEG', {'Velocity'}, 'Mimic_OneLeg'),
+    'sit': ('WEB_SIT', {'Velocity'}, 'Mimic_SitChair'),
+}
+
+
+class DevelopmentService:
+    def __init__(self, firmware_mode=None):
+        if firmware_mode is None:
+            from backend.robot_control import RobotControlService
+            firmware_mode = RobotControlService().mode
+        self.firmware_mode = firmware_mode
+        self.switcher = None
+        self.subscribers = []
+        self.lock = threading.Lock()
+        self.interface = os.getenv('UNITREE_NETWORK_INTERFACE', '').strip()
+        self.binary = Path(os.getenv('UNITREE_DEVELOPMENT_BINARY', str(CONTROLLER / 'build/r1_ctrl'))).resolve()
+
+    def _init(self):
+        if self.switcher:
+            return
+        if not self.interface:
+            raise RuntimeError('UNITREE_NETWORK_INTERFACE is not configured.')
+        from unitree_sdk2py.core.channel import ChannelFactoryInitialize, ChannelSubscriber
+        from unitree_sdk2py.comm.motion_switcher.motion_switcher_client import MotionSwitcherClient
+        from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowCmd_, LowState_
+        with UNITREE_DDS_INIT_LOCK:
+            ChannelFactoryInitialize(0, self.interface)
+            msc = MotionSwitcherClient()
+            msc.SetTimeout(3.0)
+            msc.Init()
+            switcher = module.Switcher(msc, self.binary, 12.0)
+            for topic, kind, callback in [('rt/lowstate', LowState_, switcher.on_state), ('rt/lowcmd', LowCmd_, switcher.on_cmd)]:
+                subscriber = ChannelSubscriber(topic, kind)
+                subscriber.Init(callback, 10)
+                self.subscribers.append(subscriber)
+            self.switcher = switcher
+        time.sleep(1.0)
+
+    def _check_binary(self):
+        if not self.binary.is_file():
+            raise RuntimeError('Build r1_ctrl first: controller binary is missing.')
+        help_result = subprocess.run([str(self.binary), '--help'], capture_output=True, text=True, timeout=5, check=True)
+        if not all(token in help_result.stdout for token in ('WEB_PASSIVE', 'WEB_CROUCH_WALK')):
+            raise RuntimeError('Rebuild r1_ctrl with the web command protocol.')
+
+    def _status(self):
+        s = self.switcher
+        if s is None:
+            return dict(owner='unknown', state='UNKNOWN', available_actions=[], available_switches=[], configured=bool(self.interface), binary_exists=self.binary.is_file())
+        name = s.mode()
+        alive = s.process is not None and s.process.poll() is None
+        with s.lock:
+            state = s.fsm_state
+            fresh = time.monotonic() - s.last_state < 1.0 and time.monotonic() - s.last_cmd < 0.5
+        owned = alive and s.ready.is_set() and name == '' and fresh and not s.return_pending
+        owner = 'r1_control' if owned else ('firmware' if name == 'ai' and not alive else 'unknown')
+        firmware_fsm_id = None
+        if owner == 'firmware':
+            try:
+                mode = self.firmware_mode()
+                if not mode.get('stale', True) and not mode.get('control_busy', True):
+                    firmware_fsm_id = mode.get('fsm_id')
+            except Exception:
+                pass  # Unknown firmware FSM never authorizes a handover.
+        switches = []
+        if owner == 'firmware' and firmware_fsm_id == 0 and self.binary.is_file() and s.mode() == 'ai':
+            switches = ['r1_control']
+        elif owner == 'r1_control' and state == 'Passive':
+            switches = ['firmware']
+        return dict(firmware_fsm_id=firmware_fsm_id, available_switches=switches, owner=owner, state=state if owned else ('ZERO TORQUE' if firmware_fsm_id == 0 else name or 'UNKNOWN'), configured=True, binary_exists=self.binary.is_file(),
+                    available_actions=[key for key, (_, sources, _) in ACTIONS.items() if owned and state in sources])
+
+    def status(self):
+        if not self.lock.acquire(blocking=False):
+            return dict(owner='unknown', state='TRANSITION', available_actions=[], available_switches=[], busy=True)
+        try:
+            if self.interface:
+                self._init()
+            return self._status()
+        finally:
+            self.lock.release()
+
+    def execute(self, action):
+        if not self.lock.acquire(blocking=False):
+            raise RuntimeError('A development command is still running.')
+        try:
+            self._init()
+            s = self.switcher
+            if action in {'firmware', 'r1_control'} and action not in self._status()['available_switches']:
+                raise RuntimeError('Switch requires R1 Control in Passive to return to firmware, or firmware in confirmed Zero Torque (FSM 0) to enter R1 Control.')
+            if action == 'firmware':
+                s.firmware()
+            elif action == 'r1_control':
+                if s.process is not None:
+                    raise RuntimeError('Controller already exists; inspect status or return to firmware first.')
+                self._check_binary()
+                if 'r1_control' not in self._status()['available_switches']:
+                    raise RuntimeError('Firmware must still be in Zero Torque (FSM 0) before takeover.')
+                try:
+                    s.takeover(self.interface)
+                except Exception:
+                    # A partial takeover can leave firmware released or a process alive.
+                    s.return_pending = True
+                    raise
+            elif action in ACTIONS:
+                if action not in self._status()['available_actions']:
+                    raise RuntimeError('Action is unavailable in the current controller state.')
+                command, _, target = ACTIONS[action]
+                s.process.stdin.write(command + '\n')
+                s.process.stdin.flush()
+                deadline = time.monotonic() + 6
+                while time.monotonic() < deadline:
+                    status = self._status()
+                    if status['owner'] != 'r1_control':
+                        raise RuntimeError('Controller ownership or telemetry was lost.')
+                    if status['state'] == target:
+                        return status
+                    time.sleep(0.05)
+                raise RuntimeError('Transition was not confirmed. Check live status before retrying; rebuild r1_ctrl if necessary.')
+            else:
+                raise RuntimeError('Unknown development action.')
+            return self._status()
+        finally:
+            self.lock.release()
+
+    def shutdown(self):
+        if self.switcher and (self.switcher.process is not None or self.switcher.return_pending):
+            self.execute('firmware')

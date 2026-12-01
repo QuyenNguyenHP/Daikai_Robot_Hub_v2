@@ -27,6 +27,8 @@ from backend.face_enrollment import (
     FaceEnrollmentService, FaceEnrollmentError, MAX_FILES, MAX_IMAGE_BYTES, MAX_UPLOAD_BYTES,
 )
 
+from backend.robot_development import DevelopmentService
+
 from backend.robot_battery import RobotBatteryService
 from backend.robot_imu import RobotIMUService
 from backend.robot_control import (
@@ -68,6 +70,7 @@ from backend.robot_auto_walk import RobotAutoWalkError, RobotAutoWalkService
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    app.state.robot_development = DevelopmentService(firmware_mode=lambda: app.state.robot_control.mode())
     app.state.robot_battery = RobotBatteryService()
     app.state.robot_imu = RobotIMUService()
     app.state.robot_control = RobotControlService()
@@ -88,6 +91,11 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        try:
+            await run_in_threadpool(app.state.robot_development.shutdown)
+        except Exception as exc:
+            import logging
+            logging.getLogger(__name__).error("Development controller handover failed: %s", exc)
         app.state.robot_battery.stop()
         app.state.robot_imu.stop()
         app.state.robot_control.stop()
@@ -794,3 +802,31 @@ def robot_stereo_stream(
             "X-Accel-Buffering": "no",
         },
     )
+
+
+class DevelopmentCommand(BaseModel):
+    action: Literal["firmware", "r1_control", "stand", "velocity", "one_leg", "sit", "passive", "crouch_walk"]
+
+
+@app.get("/api/development/status")
+async def development_status(request: Request):
+    try:
+        return await run_in_threadpool(request.app.state.robot_development.status)
+    except Exception as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post("/api/development/control")
+async def development_control(command: DevelopmentCommand, request: Request):
+    try:
+        if command.action == "r1_control":
+            state = request.app.state
+            if state.robot_auto_walk.status().get("running"):
+                raise RuntimeError("Stop autonomous walking before switching controller.")
+            if state.robot_control.status().get("polishing_active"):
+                raise RuntimeError("Stop polishing before switching controller.")
+            if state.robot_teleoperation.status().get("running"):
+                raise RuntimeError("Stop teleoperation before switching controller.")
+        return await run_in_threadpool(request.app.state.robot_development.execute, command.action)
+    except Exception as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc

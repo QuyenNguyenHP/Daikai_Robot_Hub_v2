@@ -7,6 +7,7 @@ import { ObjectDistancePage } from './pages/ObjectDistancePage'
 import { getHealth } from './services/api'
 
 
+const DevelopmentPage = lazy(() => import('./pages/DevelopmentPage'))
 const MonitorPage = lazy(() => import('./pages/MonitorPage'))
 
 export default function App() {
@@ -44,6 +45,7 @@ export default function App() {
         {page === 'console' && <FirstPage />}
         {page === 'teleoperation' && <TeleoperationPage />}
         {page === 'object-distance' && <ObjectDistancePage />}
+        {page === 'development' && <Suspense fallback={<p>Loading development…</p>}><DevelopmentPage /></Suspense>}
         {page === 'services' && <SystemServicesPage />}
       </main>
       <footer>DAIKAI ROBOT HUB</footer>

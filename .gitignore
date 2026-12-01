@@ -10,3 +10,7 @@ backend/models/
 
 # Local frontend dependencies and Vite cache
 frontend/node_modules/
+
+# Locally built Unitree controller and runtime logs
+controllers/unitree_r1/deploy/robots/r1/build/
+controllers/unitree_r1/deploy/robots/r1/log/

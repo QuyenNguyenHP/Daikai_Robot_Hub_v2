@@ -1,0 +1,128 @@
+FSM:
+  _: # enabled fsms
+    Passive:
+      id: 1
+    FixStand:
+      id: 2
+    Velocity:
+      id: 3
+      type: RLBase
+    Mimic_OneLeg:
+      id: 5
+      type: Mimic
+    Mimic_LieToStand:
+      id: 6
+      type: Mimic
+    Mimic_StandToLie:
+      id: 7
+      type: Mimic
+    Mimic_SitChair:
+      id: 8
+      type: Mimic
+    Mimic_CrouchWalk:
+      id: 9
+      type: Mimic
+  Passive:
+    transitions: 
+      FixStand: LT + up.on_pressed
+    mode: [
+      1,1,1,1,1,1,
+      1,1,1,1,1,1,
+      1,1,1,
+      1,1,1,1,1,
+      1,1,
+      1,1,1,1,1,
+    ]
+    kd: [
+      3,3,3,3,3,3,
+      3,3,3,3,3,3,
+      3,3,3,
+      3,3,3,3,3,3,3,
+      3,3,
+      3,3,3,3,3,3,3,
+    ]
+  FixStand:
+    transitions: 
+      Passive: LT + B.on_pressed
+      Velocity: RT + A.on_pressed
+      Mimic_LieToStand: RB + X.on_pressed  # ONLY when lying on the back on the floor
+    kp: [
+      100, 100, 100, 150, 40, 40,
+      100, 100, 100, 150, 40, 40,
+      200,200,200,
+      40,40,40,40,40,
+      100,100,
+      40,40,40,40,40,
+    ]
+    kd: [
+      2,2,2,4,2,2,
+      2,2,2,4,2,2,
+      5,5,5,
+      10,10,10,10,10,
+      4,4,
+      10,10,10,10,10,
+    ]
+    ts: [0, 3]
+    qs: [
+      [],
+      [ -0.1, 0,0,0.3,-0.2,0,
+        -0.1, 0,0,0.3,-0.2,0,
+        0,0,0,
+        0.35, 0.18,0,0.87,0,
+        0,0,
+        0.35,-0.18,0,0.87,0,
+      ]
+    ]
+  Velocity:
+    transitions: 
+      Passive: LT + B.on_pressed
+      FixStand: LT + up.on_pressed  # only with the gantry rope taut, feet on the floor
+      Mimic_OneLeg: RB + A.on_pressed
+      Mimic_StandToLie: RB + Y.on_pressed  # standing in Velocity, ~1 m clear behind
+      Mimic_SitChair: RB + B.on_pressed  # 30 cm chair, front edge 15 cm behind the heels
+      Mimic_CrouchWalk: LB + A.on_pressed  # ~1.5 m clear in front
+    policy_dir: config/policy/velocity
+  Mimic_OneLeg:
+    transitions:
+      Passive: LT + B.on_pressed
+      Velocity: RT + A.on_pressed
+    motion_file: config/policy/mimic/one_leg/params/one_leg_left.npz
+    policy_dir: config/policy/mimic/one_leg/
+    end_state: Velocity
+  Mimic_LieToStand:
+    # Get up from lying on the back (policy trained on the factory motion recorded
+    # from the real robot). Start ONLY from FixStand with the robot lying on its
+    # back, head and feet in line, arms at the sides. Needs ~1 m clear in front:
+    # the pelvis moves ~0.8 m forward while standing up. Ends standing -> Velocity.
+    transitions:
+      Passive: LT + B.on_pressed
+    motion_file: config/policy/mimic/lie_to_stand/params/lie_to_stand.npz
+    policy_dir: config/policy/mimic/lie_to_stand/
+    end_state: Velocity
+  Mimic_StandToLie:
+    # Lie down on the back (policy trained on the factory motion recorded from the
+    # real robot). Start ONLY from Velocity, standing still. Needs ~1 m clear
+    # behind: the pelvis moves ~0.6 m backward. Ends lying -> Passive (damping).
+    # To get up again: L2 + Up (FixStand), then RB + X (Mimic_LieToStand).
+    transitions:
+      Passive: LT + B.on_pressed
+    motion_file: config/policy/mimic/stand_to_lie/params/stand_to_lie.npz
+    policy_dir: config/policy/mimic/stand_to_lie/
+    end_state: Passive
+  Mimic_SitChair:
+    # Sit down on a 30 cm high chair (box 40x60 cm) and stand up again.
+    # Front edge of the chair 15 cm behind the starting pelvis. Ends -> Velocity.
+    transitions:
+      Passive: LT + B.on_pressed
+      Velocity: RT + A.on_pressed
+    motion_file: config/policy/mimic/sit_chair/params/sit_chair_v3.npz
+    policy_dir: config/policy/mimic/sit_chair/
+    end_state: Velocity
+  Mimic_CrouchWalk:
+    # Low crouch walk forward. Needs clear space in front. Ends -> Velocity.
+    transitions:
+      Passive: LT + B.on_pressed
+      Velocity: RT + A.on_pressed
+    motion_file: config/policy/mimic/crouch_walk_low/params/crouch_walk_low.npz
+    policy_dir: config/policy/mimic/crouch_walk_low/
+    end_state: Velocity
