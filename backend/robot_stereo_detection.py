@@ -228,9 +228,10 @@ def _region_distance(
 class RobotStereoDetectionService:
     """Run one shared stereo/YOLO pipeline and retain two newest JPEG views."""
 
-    def __init__(self, *, enable_object_detection: bool = True) -> None:
+    def __init__(self, *, enable_object_detection: bool = True, ros_camera=None) -> None:
         self.enable_object_detection = enable_object_detection
-        self.camera_source = "stereo"
+        self.ros_camera = ros_camera
+        self.camera_source = os.getenv('R1_CAMERA_SOURCE', 'd415' if ros_camera is not None else 'stereo')
         self.source_dir = Path(os.getenv("R1_STEREO_SOURCE_DIR", str(REFERENCE_DIR)))
         self.calibration_path = Path(
             os.getenv(
@@ -331,8 +332,12 @@ class RobotStereoDetectionService:
                 "CENTER_CLEARANCE_WIDTH/HEIGHT must define a positive region "
                 f"inside the {self.width}x{self.height} stereo frame."
             )
-        if self.camera_source == "d415" and importlib.util.find_spec("pyrealsense2") is None:
-            return "D415 requires pyrealsense2 in the backend Python environment."
+        if self.camera_source == "d415":
+            if self.ros_camera is None:
+                return "RealSense requires the shared ROS2 camera service."
+            error = self.ros_camera.configuration_error()
+            if error:
+                return error
         common_path = self.source_dir / "r1_stereo_common.py"
         if self.camera_source == "stereo" and not common_path.is_file():
             return f"Stereo reference module not found: {common_path}"
@@ -426,6 +431,8 @@ class RobotStereoDetectionService:
             self._condition.notify_all()
 
     def acquire_depth_consumer(self, name: str) -> None:
+        if self.camera_source == 'd415' and self.ros_camera is not None and not self.ros_camera.status().get('depth_enabled', True):
+            raise RobotStereoStateError('Depth is unavailable in RGB-only mode. Select RGB + Depth (15 FPS) in System Services.')
         with self._condition:
             self._depth_consumers.add(name)
         try:
@@ -572,8 +579,8 @@ class RobotStereoDetectionService:
             model = None
             self._device_name = "depth only"
             if self.camera_source == "d415":
-                from backend.realsense_camera import D415Capture
-                capture = D415Capture()
+                from backend.ros2_camera import Ros2Capture
+                capture = Ros2Capture(self.ros_camera)
                 geometry = None
             else:
                 common = self._load_common()
@@ -872,7 +879,7 @@ class RobotStereoDetectionService:
                     self._sequence += 1
                     if points_3d is not None:
                         self._depth_sequence = self._sequence
-                    self._last_frame_at = time.time()
+                    self._last_frame_at = capture.last_source_wall_at if self.camera_source == "d415" else time.time()
                     self._detections = detection_payload
                     self._faces = cached_faces if detection_active else []
                     self._fps = fps
@@ -905,7 +912,8 @@ class RobotStereoDetectionService:
             )
             return {
                 "camera_source": self.camera_source,
-                "preview_mode": "native-rgb-v2" if self.camera_source == "d415" else "rectified-stereo",
+                "preview_mode": "ROS2 native RGB + aligned depth" if self.camera_source == "d415" else "rectified-stereo",
+                "camera_transport": "ros2" if self.camera_source == "d415" else "rtp",
                 "frame_size": self._frame_size,
                 "camera_source_locked": bool(self._depth_consumers) or (self._thread is not None and self._thread.is_alive()),
                 "configured": self._configuration_error("depth") is None,

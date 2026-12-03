@@ -48,6 +48,20 @@ Keep subscriptions bounded in number and close them on shutdown. Restarting the 
 
 ## Regression checks
 
+The ROS2 RealSense path (`ros2_camera.py`, `ros2_worker.py`) runs ROS/MediaPipe
+in separate subprocesses and defaults to ROS domain 42. It must not initialize
+ROS in the shared Unitree process. ROS sensor readers use BestEffort/KeepLast(1),
+and conversion polls the newest image at 20 Hz. Gesture commands reuse
+`RobotControlService.stream_velocity`; gesture perception/graph/status reads
+never hold a robot movement lock. Camera/result source timestamps must survive
+the local IPC boundary. Read-only status endpoints must not start nodes.
+
+Additional hardware-free tests are `test_ros2_camera.py`, `test_robot_gesture.py`
+and `test_ros2_api.py`. See [ROS2.md](ROS2.md) for the native ROS synthetic-camera
+check. Synthetic transport/model success does not establish USB performance or
+sustained Unitree responsiveness on Jetson; repeat the hardware read-only checks
+below with the camera and recognition active before physical use.
+
 Run from the repository root. Tests use mocked clients and do not move the robot:
 
 ```bash

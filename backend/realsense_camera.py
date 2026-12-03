@@ -1,4 +1,8 @@
-"""Optional USB RealSense D415 capture for the shared vision/depth worker."""
+"""Legacy standalone USB capture helper; Robot Hub uses ros2_camera.Ros2Capture.
+
+Kept for reference scripts/tests. The web vision worker must not open this
+pipeline alongside the ROS2 RealSense driver.
+"""
 import os
 import logging
 

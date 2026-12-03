@@ -20,7 +20,7 @@ export function CameraSourceSelect({ status, disabled, onStatus, onError }) {
         disabled={!status || disabled || saving || status?.camera_source_locked}
         title="Stop all camera views and autonomous walking before changing camera">
         <option value="stereo">Robot stereo cameras</option>
-        <option value="d415">Intel RealSense D415 (USB)</option>
+        <option value="d415">Intel RealSense D415 (ROS2)</option>
       </select>
       {saving && <small>Changing camera…</small>}
     </label>

@@ -64,6 +64,13 @@ class LiveInferenceTests(unittest.TestCase):
         class Capture:
             count = 0
 
+            def __init__(self, camera):
+                pass
+
+            @property
+            def last_source_wall_at(self):
+                return __import__('time').time()
+
             def start(self, *, need_depth=False):
                 pass
 
@@ -90,7 +97,7 @@ class LiveInferenceTests(unittest.TestCase):
             return [], [], 0.0, __import__("time").monotonic()
 
         try:
-            with patch("backend.realsense_camera.D415Capture", Capture), \
+            with patch("backend.ros2_camera.Ros2Capture", Capture), \
                  patch.object(service, "_detection_model", return_value=object()), \
                  patch.object(service, "_infer_frame", side_effect=slow_ai), \
                  patch.object(service, "_load_common", side_effect=AssertionError("RTP not used")), \
@@ -114,6 +121,13 @@ class LiveInferenceTests(unittest.TestCase):
         test = self
 
         class Capture:
+            def __init__(self, camera):
+                pass
+
+            @property
+            def last_source_wall_at(self):
+                return __import__('time').time()
+
             def start(self, *, need_depth=False):
                 pass
 
@@ -125,7 +139,7 @@ class LiveInferenceTests(unittest.TestCase):
             def stop(self):
                 pass
 
-        with patch("backend.realsense_camera.D415Capture", Capture), \
+        with patch("backend.ros2_camera.Ros2Capture", Capture), \
              patch.object(service, "_detection_model", return_value=object()), \
              patch.object(service, "_infer_frame", return_value=([], [], 0.0, 0.0)), \
              patch("backend.robot_stereo_detection._depth_heatmap") as heatmap:

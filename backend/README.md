@@ -514,53 +514,26 @@ No inference resolution, thresholds, calibration or model weights were changed
 by this optimization. `detection_model_cached` in stereo status reports whether
 a detector has already been loaded.
 
-### Optional RealSense D415 camera
+### RealSense D415 over ROS2
 
-Console and Autonomous Walk share a **Camera** selector: robot stereo cameras
-(default) or **Intel RealSense D415 (USB)**. Stop all camera views and autonomous
-walking before switching. The selection applies to both pages and resets to robot
-stereo when the backend restarts.
+Console and Autonomous Walk now default to **Intel RealSense D415 (ROS2)**.
+Use the **RealSense · ROS2** panel on either page to start the shared camera
+node, then start Vision or the distance monitor. The driver publishes RGB,
+depth, aligned depth, infrared, CameraInfo, point cloud and transforms.
+RealSense USB capture no longer runs inside the backend Python process.
 
-Connect the D415 by USB to the machine running the backend, and install the
-RealSense SDK Python binding (`pyrealsense2`) in that backend's Python environment.
-Optionally set `R1_D415_SERIAL` to select one D415 when several are connected.
-D415 capture uses 640×480 depth and 1280×720 native color at 30 FPS.
-Set `R1_D415_COLOR_WIDTH=640` and `R1_D415_COLOR_HEIGHT=480` for lower bandwidth.
-Console always copies native RGB before alignment; depth processing runs only
-when a depth view or autonomous walking requests it. Depth aligns to color
-and uses SDK metric points for the existing center-clearance and walking logic.
-Robot stereo calibration and RTP streams are not used for this source.
-YOLO and face-recognition dependencies are still required for Console Vision.
-Validate camera mounting, forward alignment, and clearance measurements on the
-robot before using autonomous walking with this source.
+The panel also starts ROS2 hand recognition and gesture locomotion. Dry run is
+the default; hardware movement requires an explicit UI selection and the existing
+live locomotion gates. Missing/stale hands, browser lease expiry and SDK faults
+stop gesture control. See [ROS2.md](ROS2.md) for topics, environment configuration,
+safety behavior, API and hardware-free verification.
 
-Vision runs YOLO and face recognition in one separate worker, with at most one
-inference in progress and no queued camera frames. Preview and clearance updates
-continue while inference runs; AI overlays expire after one second to avoid
-showing stale boxes. Only subscribed views are JPEG-encoded (quality 92).
-Console displays preview FPS and YOLO inference time for performance diagnosis.
-
-The Console status line shows `native-rgb-v2` and the captured resolution for
-D415. Restart the backend and reload the frontend after updating; this marker
-confirms that the new RGB path is running. Holes in depth never mask the preview.
-
-FSM WebSocket queries run in the thread pool so Unitree RPC timeouts cannot block
-video delivery on the ASGI event loop. An FSM/ClientStub error still indicates
-a robot communication problem; this change isolates its effect on the video.
-
-Console alone opens the D415 color stream only: no USB depth stream, alignment,
-point cloud, heatmap, or distance calculation. Opening Autonomous Walk's distance
-monitor or starting a walk enables depth; removing the last depth consumer
-returns the D415 to color-only capture. Reconfiguring the USB streams can cause
-a brief preview pause. Robot stereo also skips depth matching for Console-only
-use. The legacy generic start endpoint now starts the detection view only.
-
-D415 startup checks SDK profile compatibility and falls back from the preferred
-color size at 30 FPS to 640×480 at 30/15 FPS, then SDK-selected resolution/FPS.
-Every attempt explicitly enables color only for Console; walking includes depth.
-If no profile starts, the error lists attempted configurations instead of only
-reporting "Couldn't resolve requests". The selected request is logged at startup;
-the Console resolution/FPS line shows the running image size and processing rate.
+Robot stereo/RTP remains an optional source in the Camera selector; stop views
+and walking before switching. Set `R1_CAMERA_SOURCE=stereo` to choose it at startup.
+YOLO/face recognition remain in their own bounded inference worker. Native RGB
+is never replaced by an aligned depth image. Console skips metric XYZ/heatmap
+work when depth is not requested, while the ROS driver keeps all enabled sensor
+streams available to other consumers.
 
 The shared vision worker is paced at a maximum of 20 processed/output frames per
 second, including AI submissions and JPEG encoding. Camera capture retains a
@@ -583,7 +556,7 @@ thread-pool work; they only signal cancellation and return the current status.
 
 In **Autonomous Walk**, select **Follow the marker**, set **Follow distance**
 (default 0.6 m), then press **Start following marker**. Use the supplied ArUco
-`DICT_4X4_50`, ID `0`, printed with a 120 mm outer black square. Both robot
+`DICT_4X4_50`, ID `0`, printed at any suitable side length. Both robot
 stereo and D415 use the shared metric depth pipeline: the marker size is a print
 reference, not a monocular distance calibration. OpenCV must include `cv2.aruco`.
 The left camera preview highlights the target while following.

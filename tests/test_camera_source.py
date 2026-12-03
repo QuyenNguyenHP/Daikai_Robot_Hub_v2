@@ -1,6 +1,6 @@
 import threading
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from backend.robot_stereo_detection import (
     RobotStereoDetectionService, RobotStereoError, RobotStereoStateError,
@@ -8,13 +8,30 @@ from backend.robot_stereo_detection import (
 
 
 class CameraSourceTests(unittest.TestCase):
+    def test_rgb_only_rejects_depth_consumer_before_starting_worker(self):
+        ros = Mock()
+        ros.status.return_value = {'depth_enabled': False}
+        service = RobotStereoDetectionService(ros_camera=ros)
+        service.camera_source = 'd415'
+        with self.assertRaisesRegex(RobotStereoStateError, 'RGB-only'):
+            service.acquire_depth_consumer('autonomous_walk')
+        self.assertFalse(service._depth_consumers)
+        self.assertIsNone(service._thread)
+
     def test_d415_depth_does_not_require_robot_calibration(self):
-        service = RobotStereoDetectionService()
+        ros = Mock()
+        ros.configuration_error.return_value = None
+        service = RobotStereoDetectionService(ros_camera=ros)
+        service.camera_source = 'stereo'
         service.set_camera_source("d415")
-        with patch("backend.robot_stereo_detection.importlib.util.find_spec", return_value=object()):
-            self.assertIsNone(service._configuration_error("depth"))
-        with patch("backend.robot_stereo_detection.importlib.util.find_spec", return_value=None):
-            self.assertIn("pyrealsense2", service._configuration_error("depth"))
+        self.assertIsNone(service._configuration_error("depth"))
+        ros.configuration_error.return_value = 'ROS2 missing'
+        self.assertEqual(service._configuration_error('depth'), 'ROS2 missing')
+
+    def test_realsense_cannot_fall_back_to_direct_usb(self):
+        service = RobotStereoDetectionService()
+        service.set_camera_source('d415')
+        self.assertIn('ROS2', service._configuration_error('depth'))
 
     def test_switch_rejects_active_depth_consumer(self):
         service = RobotStereoDetectionService()

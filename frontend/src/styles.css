@@ -739,3 +739,51 @@ main.monitor-main { max-width: 1800px; padding: 24px clamp(16px, 2vw, 36px) 32px
 .development-dialog::backdrop { background: rgba(2,7,13,.8); backdrop-filter: blur(6px); }
 .development-dialog { max-width: calc(100vw - 40px); }
 .development-dialog > p:not(.eyebrow) { font-size: 16px; line-height: 1.6; }
+
+.ros2-panel { padding: 22px; min-width: 0; }
+.object-distance-page > .ros2-panel { margin-bottom: 20px; }
+.ros2-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 10px; margin: 14px 0; }
+.ros2-check { display: flex; align-items: center; gap: 9px; color: var(--muted); font-size: 13px; }
+.ros2-check input { accent-color: var(--cyan); }
+.ros2-gesture-settings { display: flex; flex-wrap: wrap; gap: 16px; margin: 14px 0; }
+.ros2-gesture-settings label { display: grid; gap: 7px; color: var(--muted); font-size: 12px; }
+.ros2-gesture-settings input { width: 140px; background: var(--bg); color: var(--txt); border: 1px solid var(--panel-border); border-radius: 8px; padding: 8px; }
+.ros2-gesture-preview { margin: 16px 0; max-width: 640px; }
+.ros2-gesture-preview img { width: 100%; min-height: 120px; border-radius: 10px; background: var(--bg); }
+.ros2-gesture-preview p { color: var(--cyan); font-size: 13px; }
+.ros2-topics { margin-top: 16px; color: var(--muted); font-size: 12px; }
+.ros2-topics summary { cursor: pointer; }
+.ros2-topics ul { padding-left: 16px; }
+.ros2-topics li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; margin: 8px 0; overflow-wrap: anywhere; }
+.ros2-topics pre { max-height: 200px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+
+/* Robot Navigation */
+.navigation-page { display: grid; gap: 24px; }
+.navigation-heading { display: flex; align-items: center; justify-content: space-between; gap: 20px; }
+.navigation-heading h1 { margin: 8px 0; font-size: clamp(26px, 3vw, 36px); letter-spacing: -.03em; }
+.navigation-heading > div > p:last-child { margin: 0; color: var(--muted); font-size: 13px; line-height: 1.6; }
+.navigation-mode-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+.navigation-mode-card { padding: 26px; display: flex; flex-direction: column; min-width: 0; }
+.navigation-mode-card.is-active { border-color: var(--cyan); }
+.navigation-card-heading { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.navigation-mode-number { color: var(--cyan); font: 600 13px var(--mono); border: 1px solid var(--panel-border); border-radius: 10px; padding: 10px 12px; background: #4fc3f70a; }
+.navigation-mode-card h2 { font-size: 22px; margin: 22px 0 8px; }
+.navigation-description { color: var(--muted); font-size: 13px; line-height: 1.7; margin: 0 0 8px; min-height: 44px; }
+.navigation-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
+.navigation-settings label > span { font-size: 12px; }
+.navigation-settings input { padding: 12px; }
+.navigation-mode-note { color: var(--muted); font-size: 12px; line-height: 1.7; margin: 18px 0; }
+.navigation-card-action { margin-top: auto; padding-top: 22px; }
+.navigation-card-action .button { width: 100%; min-height: 46px; }
+.navigation-perception { padding: 24px; min-width: 0; }
+.navigation-perception-heading { display: flex; justify-content: space-between; align-items: center; gap: 20px; flex-wrap: wrap; }
+.navigation-perception-heading h2 { margin: 6px 0; font-size: 18px; }
+.navigation-perception-heading p:last-child { color: var(--muted); font-size: 12px; line-height: 1.6; margin: 0; }
+.navigation-clearance { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 16px; margin: 18px 0; border: 1px solid var(--panel-border); border-radius: 10px; background: #06101c70; }
+.navigation-clearance strong { color: var(--cyan); font-size: 18px; }
+.navigation-clearance span { color: var(--muted); font-size: 12px; }
+.navigation-perception > .navigation-mode-note { margin-bottom: 0; }
+.navigation-hand-label { margin-bottom: 12px; }
+.navigation-page .stereo-safety-note { margin: 0; }
+@media (max-width: 900px) { .navigation-mode-grid { grid-template-columns: 1fr; } .navigation-heading { align-items: flex-start; flex-direction: column; } }
+@media (max-width: 520px) { .navigation-mode-card, .navigation-perception { padding: 18px; } .navigation-settings { grid-template-columns: 1fr; } .navigation-perception .ros2-controls { align-items: stretch; flex-direction: column; width: 100%; } }

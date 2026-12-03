@@ -6,7 +6,7 @@ import typing as _typing38
 import asyncio
 import os
 import threading
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, contextmanager
 from typing import List, Literal
 
 from fastapi import (
@@ -66,6 +66,8 @@ from backend.robot_stereo_detection import (
     RobotStereoDetectionService, RobotStereoError, RobotStereoStateError,
 )
 from backend.robot_auto_walk import RobotAutoWalkError, RobotAutoWalkService
+from backend.ros2_camera import Ros2CameraService, Ros2CameraError
+from backend.robot_gesture import RobotGestureService, GestureControlError
 
 
 @asynccontextmanager
@@ -82,8 +84,11 @@ async def lifespan(app: FastAPI):
     app.state.robot_services = RobotServiceManager()
     app.state.robot_teleoperation = RobotTeleoperationService()
     app.state.camera_start_lock = threading.Lock()
+    app.state.motion_start_lock = threading.Lock()
     app.state.video_streaming = VideoStreamingService()
-    app.state.robot_stereo_detection = RobotStereoDetectionService()
+    app.state.ros2_camera = Ros2CameraService()
+    app.state.robot_stereo_detection = RobotStereoDetectionService(ros_camera=app.state.ros2_camera)
+    app.state.robot_gesture = RobotGestureService(app.state.ros2_camera, app.state.robot_control)
     app.state.robot_auto_walk = RobotAutoWalkService(
         app.state.robot_stereo_detection,
         app.state.robot_control,
@@ -93,6 +98,8 @@ async def lifespan(app: FastAPI):
     try:
         yield
     finally:
+        await run_in_threadpool(app.state.robot_gesture.shutdown)
+        await run_in_threadpool(app.state.robot_auto_walk.shutdown)
         try:
             await run_in_threadpool(app.state.robot_development.shutdown)
         except Exception as exc:
@@ -104,8 +111,12 @@ async def lifespan(app: FastAPI):
         app.state.robot_audio.stop()
         app.state.robot_teleoperation.shutdown()
         app.state.video_streaming.shutdown()
-        app.state.robot_auto_walk.shutdown()
         app.state.robot_stereo_detection.stop()
+        # Stop the camera worker before removing its ROS2 IPC directory.
+        worker = app.state.robot_stereo_detection._thread
+        if worker is not None:
+            await run_in_threadpool(worker.join, 5.0)
+        await run_in_threadpool(app.state.ros2_camera.shutdown)
 
 
 app = FastAPI(
@@ -153,6 +164,25 @@ def robot_services(request: Request) -> RobotServiceManager:
 
 def robot_teleoperation(request: Request) -> RobotTeleoperationService:
     return request.app.state.robot_teleoperation
+
+
+def gesture_running(request):
+    service = getattr(request.app.state, 'robot_gesture', None)
+    return service is not None and service.status()['running']
+
+
+@contextmanager
+def motion_start_lock(request):
+    lock = getattr(request.app.state, 'motion_start_lock', None)
+    if lock is None:
+        yield
+        return
+    if not lock.acquire(blocking=False):
+        raise HTTPException(status_code=409, detail='Another robot control request is running.')
+    try:
+        yield
+    finally:
+        lock.release()
 
 
 def video_streaming(request: Request) -> VideoStreamingService:
@@ -373,13 +403,16 @@ def start_teleoperation(
     request: Request, payload: TeleoperationStartRequest
 ) -> _typing38.Dict[str, object]:
     try:
-        mode = robot_control(request).mode()
-        if mode.get("fsm_id") != 811:
-            raise TeleoperationStateError(
-                "Teleoperation can only launch when the robot is in locomotion mode 811; "
-                f"current mode is {mode.get('display', 'unknown')}."
-            )
-        return robot_teleoperation(request).start(payload.input_mode)
+        with motion_start_lock(request):
+            if gesture_running(request) or robot_auto_walk(request).status()['running']:
+                raise TeleoperationStateError('Stop gesture control and autonomous walking before teleoperation.')
+            mode = robot_control(request).mode()
+            if mode.get("fsm_id") != 811:
+                raise TeleoperationStateError(
+                    "Teleoperation can only launch when the robot is in locomotion mode 811; "
+                    f"current mode is {mode.get('display', 'unknown')}."
+                )
+            return robot_teleoperation(request).start(payload.input_mode)
     except RobotControlBusyError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except RobotControlError as error:
@@ -468,11 +501,14 @@ def get_arm_actions(request: Request) -> _typing38.Dict[str, object]:
 @app.post("/api/robot/arm-actions/execute")
 def execute_arm_action(request: Request, payload: ArmActionRequest) -> _typing38.Dict[str, object]:
     try:
-        if robot_teleoperation(request).status().get("running"):
-            raise RobotControlBusyError("Stop teleoperation before sending an arm action.")
-        if request.app.state.robot_auto_walk.status().get("running"):
-            raise RobotControlBusyError("Stop autonomous walking before sending an arm action.")
-        return robot_control(request).execute_arm_action(payload.action_id)
+        with motion_start_lock(request):
+            if gesture_running(request):
+                raise RobotControlBusyError('Stop gesture control before sending an arm action.')
+            if robot_teleoperation(request).status().get("running"):
+                raise RobotControlBusyError("Stop teleoperation before sending an arm action.")
+            if request.app.state.robot_auto_walk.status().get("running"):
+                raise RobotControlBusyError("Stop autonomous walking before sending an arm action.")
+            return robot_control(request).execute_arm_action(payload.action_id)
     except (RobotControlBusyError, RobotControlStateError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except RobotControlError as error:
@@ -482,12 +518,18 @@ def execute_arm_action(request: Request, payload: ArmActionRequest) -> _typing38
 @app.post("/api/robot/control")
 def control_robot(request: Request, payload: ControlRequest) -> _typing38.Dict[str, object]:
     try:
-        return robot_control(request).execute(
-            payload.action,
-            arm=payload.arm,
-            speed_deg_s=payload.speed_deg_s,
-            hold_seconds=payload.hold_seconds,
-        )
+        with motion_start_lock(request):
+            if gesture_running(request):
+                if payload.action == 'stop':
+                    request.app.state.robot_gesture.stop()
+                    return dict(robot_control(request).status(), stop_requested=True)
+                raise RobotControlBusyError('Stop gesture control before sending another robot command.')
+            return robot_control(request).execute(
+                payload.action,
+                arm=payload.arm,
+                speed_deg_s=payload.speed_deg_s,
+                hold_seconds=payload.hold_seconds,
+            )
     except (RobotControlBusyError, RobotControlStateError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except RobotControlError as error:
@@ -645,6 +687,162 @@ def robot_stereo_detection(request: Request) -> RobotStereoDetectionService:
     return request.app.state.robot_stereo_detection
 
 
+class Ros2StartRequest(BaseModel):
+    external_camera: bool = False
+    profile: Literal['rgb_depth', 'hand_rgb'] = 'rgb_depth'
+
+
+class GestureStartRequest(BaseModel):
+    dry_run: bool = True
+    linear_speed: float = Field(default=0.2, gt=0, le=0.5)
+    turn_speed: float = Field(default=0.4, gt=0, le=0.8)
+
+
+class GestureHeartbeatRequest(BaseModel):
+    lease_token: str = Field(min_length=16, max_length=100)
+
+
+def ros2_status(request):
+    return dict(request.app.state.ros2_camera.status(),
+                motion=request.app.state.robot_gesture.status(),
+                gesture=request.app.state.ros2_camera.gesture())
+
+
+@app.get('/api/robot/ros2/status')
+def get_ros2_status(request: Request):
+    return ros2_status(request)
+
+
+@app.websocket('/api/robot/ros2/ws')
+async def ros2_websocket(websocket: WebSocket):
+    await websocket.accept()
+    try:
+        while True:
+            state = websocket.app.state
+            await websocket.send_json(dict(state.ros2_camera.status(), motion=state.robot_gesture.status(),
+                                           gesture=state.ros2_camera.gesture()))
+            await asyncio.sleep(0.5)
+    except (WebSocketDisconnect, RuntimeError):
+        return
+
+
+@app.post('/api/robot/ros2/start')
+def start_ros2_camera(request: Request, payload: Ros2StartRequest):
+    try:
+        with request.app.state.camera_start_lock:
+            request.app.state.ros2_camera.start(external=payload.external_camera, profile=payload.profile)
+        return ros2_status(request)
+    except Ros2CameraError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+@app.post('/api/robot/ros2/stop')
+def stop_ros2_camera(request: Request):
+    try:
+        with request.app.state.camera_start_lock:
+            if gesture_running(request):
+                raise Ros2CameraError('Stop gesture control first.')
+            request.app.state.ros2_camera.stop()
+        return ros2_status(request)
+    except Ros2CameraError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post('/api/robot/ros2/gesture/start')
+def start_ros2_gesture(request: Request):
+    try:
+        with request.app.state.camera_start_lock:
+            request.app.state.ros2_camera.start_gesture()
+        return ros2_status(request)
+    except Ros2CameraError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post('/api/robot/ros2/gesture/stop')
+def stop_ros2_gesture(request: Request):
+    try:
+        with motion_start_lock(request), request.app.state.camera_start_lock:
+            request.app.state.ros2_camera.stop_gesture()
+        return ros2_status(request)
+    except Ros2CameraError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get('/api/robot/ros2/gesture/feed')
+def ros2_gesture_feed(request: Request):
+    if not request.app.state.ros2_camera.status()['gesture_running']:
+        raise HTTPException(status_code=409, detail='Start hand recognition first.')
+    return StreamingResponse(request.app.state.ros2_camera.gesture_stream(),
+                             media_type='multipart/x-mixed-replace; boundary=frame',
+                             headers={'Cache-Control': 'no-store'})
+
+
+@app.post('/api/robot/gesture-control/start')
+def start_gesture_control(request: Request, payload: GestureStartRequest):
+    try:
+        with motion_start_lock(request), request.app.state.camera_start_lock:
+            if robot_auto_walk(request).status()['running'] or robot_teleoperation(request).status()['running']:
+                raise GestureControlError('Stop autonomous walking and teleoperation first.')
+            control = robot_control(request).status()
+            if control.get('busy') or control.get('polishing_active'):
+                raise GestureControlError('Another robot control command is running.')
+            development = getattr(request.app.state, 'robot_development', None)
+            switcher = getattr(development, 'switcher', None)
+            if not payload.dry_run and switcher is not None and (
+                    switcher.process is not None or switcher.return_pending):
+                raise GestureControlError('Return Development control to firmware before gesture movement.')
+            # All hardware writes still pass live FSM and arm gates in stream_velocity.
+            return request.app.state.robot_gesture.start(**payload.dict())
+    except (GestureControlError, Ros2CameraError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post('/api/robot/gesture-control/heartbeat')
+def gesture_control_heartbeat(request: Request, payload: GestureHeartbeatRequest):
+    try:
+        return request.app.state.robot_gesture.heartbeat(payload.lease_token)
+    except GestureControlError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+class HandControlRequest(BaseModel):
+    linear_speed: float = Field(default=0.4, gt=0, le=0.5)
+    turn_speed: float = Field(default=0.4, gt=0, le=0.8)
+
+
+@app.post('/api/robot/hand-control/enable')
+def enable_hand_control(request: Request, payload: HandControlRequest):
+    try:
+        with motion_start_lock(request), request.app.state.camera_start_lock:
+            state = request.app.state
+            if gesture_running(request) or state.robot_auto_walk.status()['running'] or state.robot_teleoperation.status()['running']:
+                raise GestureControlError('Stop other movement sessions before enabling Hand Control.')
+            control = state.robot_control.status()
+            if control.get('busy') or control.get('polishing_active'):
+                raise GestureControlError('Another robot control command is running.')
+            switcher = getattr(state.robot_development, 'switcher', None)
+            if switcher is not None and (switcher.process is not None or switcher.return_pending):
+                raise GestureControlError('Return Development control to firmware first.')
+            if not state.ros2_camera.status()['connected']:
+                raise GestureControlError('Enable the ROS2 camera in System Services and wait for fresh images.')
+            state.robot_control.confirm_hand_control_mode()
+            already_running = state.ros2_camera.status().get('gesture_running', False)
+            state.ros2_camera.start_gesture()
+            try:
+                return state.robot_gesture.start(dry_run=False, required_fsm_id=811, **payload.dict())
+            except Exception:
+                if not already_running:
+                    state.ros2_camera.stop_gesture()
+                raise
+    except (GestureControlError, Ros2CameraError, RobotControlError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post('/api/robot/gesture-control/stop')
+async def stop_gesture_control(request: Request):
+    return request.app.state.robot_gesture.stop()
+
+
 class CameraSourceRequest(BaseModel):
     source: Literal["stereo", "d415"]
 
@@ -700,7 +898,11 @@ async def robot_auto_walk_status_websocket(websocket: WebSocket) -> None:
 @app.post("/api/robot/auto-walk/start")
 def start_robot_auto_walk(request: Request, payload: AutoWalkRequest) -> _typing38.Dict[str, object]:
     try:
-        with request.app.state.camera_start_lock:
+        with motion_start_lock(request), request.app.state.camera_start_lock:
+            if gesture_running(request):
+                raise RobotAutoWalkError('Stop gesture control before autonomous walking.')
+            if robot_teleoperation(request).status()['running']:
+                raise RobotAutoWalkError('Stop teleoperation before autonomous walking.')
             return robot_auto_walk(request).start(**payload.dict())
     except RobotAutoWalkError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
@@ -821,14 +1023,19 @@ async def development_status(request: Request):
 @app.post("/api/development/control")
 async def development_control(command: DevelopmentCommand, request: Request):
     try:
-        if command.action == "r1_control":
+        def execute():
             state = request.app.state
-            if state.robot_auto_walk.status().get("running"):
-                raise RuntimeError("Stop autonomous walking before switching controller.")
-            if state.robot_control.status().get("polishing_active"):
-                raise RuntimeError("Stop polishing before switching controller.")
-            if state.robot_teleoperation.status().get("running"):
-                raise RuntimeError("Stop teleoperation before switching controller.")
-        return await run_in_threadpool(request.app.state.robot_development.execute, command.action)
+            with motion_start_lock(request):
+                if gesture_running(request):
+                    raise RuntimeError('Stop gesture control before using Development controls.')
+                if command.action == "r1_control":
+                    if state.robot_auto_walk.status().get("running"):
+                        raise RuntimeError("Stop autonomous walking before switching controller.")
+                    if state.robot_control.status().get("polishing_active"):
+                        raise RuntimeError("Stop polishing before switching controller.")
+                    if state.robot_teleoperation.status().get("running"):
+                        raise RuntimeError("Stop teleoperation before switching controller.")
+                return state.robot_development.execute(command.action)
+        return await run_in_threadpool(execute)
     except Exception as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc

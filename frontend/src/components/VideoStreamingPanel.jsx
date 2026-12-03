@@ -89,7 +89,7 @@ export function VideoStreamingPanel() {
         onError={(text) => setMessage({ type: 'error', text })} />
       <p className="video-stream-description">
         {status?.camera_source === 'd415'
-          ? 'Person detection and face recognition using the USB RealSense D415.'
+          ? 'Person detection and face recognition from the shared ROS2 RealSense RGB topic. Start the ROS2 camera above first.'
           : `Person detection and face recognition using the stereo cameras on UDP ports ${status?.ports?.left || 5002} and ${status?.ports?.right || 5003}.`}
       </p>
 

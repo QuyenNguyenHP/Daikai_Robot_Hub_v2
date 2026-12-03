@@ -5,7 +5,7 @@ const NAV_ITEMS = [
   ['monitor', 'Robot Monitor'],
   ['console', 'Console'],
   ['teleoperation', 'Teleoperation'],
-  ['object-distance', 'Autonomous Walk'],
+  ['object-distance', 'Robot Navigation'],
   ['development', 'Development'],
   ['services', 'System Services'],
 ]

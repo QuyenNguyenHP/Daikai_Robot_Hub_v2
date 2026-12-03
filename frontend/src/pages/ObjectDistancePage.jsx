@@ -1,4 +1,5 @@
 import { CameraSourceSelect } from '../components/CameraSourceSelect'
+import { Ros2Panel } from '../components/Ros2Panel'
 import { useEffect, useState } from 'react'
 import {
   getRobotAutoWalkWebSocketUrl,
@@ -33,7 +34,11 @@ export function ObjectDistancePage() {
   const [walkBusyAction, setWalkBusyAction] = useState('')
   const [error, setError] = useState('')
   const [streamVersion, setStreamVersion] = useState(0)
-  const [settings, setSettings] = useState({
+  const [cameraStatus, setCameraStatus] = useState(null)
+  const [handRunning, setHandRunning] = useState(false)
+  const [walkOnline, setWalkOnline] = useState(false)
+  const [settingsByMode, setSettingsByMode] = useState(() => {
+    const defaults = {
     mode: 'avoid',
     follow_distance_m: 0.6,
     forward_steps: 2,
@@ -41,6 +46,8 @@ export function ObjectDistancePage() {
     clearance_m: 0.5,
     forward_speed_m_s: 0.4,
     turn_speed_rad_s: 1,
+    }
+    return { avoid: { ...defaults }, follow_marker: { ...defaults, mode: 'follow_marker' } }
   })
 
   useEffect(() => {
@@ -65,12 +72,13 @@ export function ObjectDistancePage() {
         if (!active) return
         try {
           setWalk(JSON.parse(event.data))
+          setWalkOnline(true)
         } catch {
           setError('Autonomous walk status could not be decoded.')
         }
       }
       walkSocket.onclose = () => {
-        if (active) walkReconnectTimer = window.setTimeout(connectWalk, 1000)
+        if (active) { setWalkOnline(false); walkReconnectTimer = window.setTimeout(connectWalk, 1000) }
       }
     }
     connectWalk()
@@ -83,13 +91,13 @@ export function ObjectDistancePage() {
     }
   }, [])
 
-  const updateSetting = (name) => (event) => setSettings((current) => ({ ...current, [name]: Number(event.target.value) }))
+  const updateSetting = (mode, name) => (event) => setSettingsByMode((current) => ({ ...current, [mode]: { ...current[mode], [name]: Number(event.target.value) } }))
 
-  const startWalk = async () => {
-    setWalkBusyAction('start-walk')
+  const startWalk = async (mode) => {
+    setWalkBusyAction(mode)
     setError('')
     try {
-      setWalk(await startRobotAutoWalk(settings))
+      setWalk(await startRobotAutoWalk(settingsByMode[mode]))
     } catch (requestError) {
       setError(requestError.message)
     } finally {
@@ -136,58 +144,76 @@ export function ObjectDistancePage() {
 
   const running = Boolean(walk?.running)
   const event = walk?.event
-  const fields = [
-    ['forward_steps', 'Forward travel time', 1, 100, 1, 's'],
-    ['max_right_turns', 'Maximum turning time', 1, 20, 1, 's'],
+  const depthUnavailable = stereo?.camera_source === 'd415' && cameraStatus?.depth_enabled === false
+  const activeMode = walk?.settings?.mode
+  const modeCards = [
+    { id: 'avoid', number: '01', title: 'Obstacle avoidance', description: 'Move forward while checking depth. Turn right when the travel corridor is blocked.', action: 'Start obstacle avoidance' },
+    { id: 'follow_marker', number: '02', title: 'Marker following', description: 'Follow ArUco marker ID 0 and hold the selected distance. Stop when the marker is lost.', action: 'Start marker following' },
+  ]
+  const commonFields = [
     ['clearance_m', 'Obstacle clearance', 0.3, 5, 0.1, 'm'],
     ['forward_speed_m_s', 'Forward speed', 0.01, 0.5, 0.01, 'm/s'],
     ['turn_speed_rad_s', 'Turn speed', 0.01, 1, 0.01, 'rad/s'],
-  ].filter(([name]) => settings.mode !== 'follow_marker' || !['forward_steps', 'max_right_turns'].includes(name))
-  if (settings.mode === 'follow_marker') fields.unshift(['follow_distance_m', 'Follow distance', 0.6, 3, 0.1, 'm'])
+  ]
 
   return (
-    <div className="object-distance-page">
-      <section className="stereo-page-heading">
-        <div><h1>Autonomous Walk</h1><p>The selected camera measures depth to check the center travel corridor.</p></div>
-        <div className="stereo-page-actions">
-          <CameraSourceSelect status={stereo} disabled={running || Boolean(busyAction) || Boolean(walkBusyAction)}
-            onStatus={setStereo} onError={setError} />
-          <span className={`status-pill ${stereo?.views?.depth ? 'live' : ''}`}><i /> {stereo?.views?.depth ? 'Distance live' : 'Distance off'}</span>
-          {stereo?.views?.depth
-            ? <button type="button" className="button secondary" disabled={Boolean(busyAction)} onClick={stopDistance}>{busyAction === 'stop-distance' ? 'Stopping…' : 'Stop distance monitor'}</button>
-            : <button type="button" className="button primary" disabled={Boolean(busyAction)} onClick={startDistance}>{busyAction === 'start-distance' ? 'Starting…' : 'Start distance monitor'}</button>}
-        </div>
-      </section>
+    <div className="object-distance-page navigation-page">
+      <header className="navigation-heading">
+        <div><p className="eyebrow">MOVEMENT MODES</p><h1>Robot Navigation</h1><p>Choose how the robot moves. Only one movement mode can run at a time.</p></div>
+        <span className={`status-pill ${running || handRunning ? 'live' : ''}`}><i />{handRunning ? 'Hand control active' : running ? activeMode === 'follow_marker' ? 'Following marker' : 'Avoiding obstacles' : 'No active movement'}</span>
+      </header>
 
-      {(error || walk?.error || stereo?.error) && <p className="error-message stereo-page-error">{error || walk?.error || stereo?.error}</p>}
+      {(error || walk?.error || stereo?.error) && <p role="alert" className="error-message stereo-page-error">{error || walk?.error || stereo?.error}</p>}
 
-      <section className="panel auto-walk-panel">
-        <div className="auto-walk-heading">
-          <div><p className="eyebrow">ROUTE SETTINGS</p><h2>{settings.mode === 'follow_marker' ? 'Follow the marker' : 'Walk and avoid obstacles'}</h2></div>
-          <div className="auto-walk-actions">
-            {running
-              ? <button type="button" className="button danger" disabled={walkBusyAction === 'stop-walk' || walk?.stop_requested} onClick={stopWalk}>{walkBusyAction === 'stop-walk' || walk?.stop_requested ? 'Stopping…' : 'Stop walking'}</button>
-              : <button type="button" className="button primary" disabled={Boolean(busyAction) || Boolean(walkBusyAction) || walk?.configured === false} onClick={startWalk}>{walkBusyAction === 'start-walk' ? 'Starting…' : settings.mode === 'follow_marker' ? 'Start following marker' : 'Start autonomous walk'}</button>}
+      {depthUnavailable && <p className="mode-detail">RGB-only mode is selected. Obstacle avoidance and marker following require RGB + Depth (15 FPS). Select RGB + Depth (15 FPS) in System Services.</p>}
+      <div className="navigation-mode-grid">
+        {modeCards.map((card) => {
+          const active = running && activeMode === card.id
+          const ownsEvent = activeMode === card.id
+          const settings = settingsByMode[card.id]
+          const fields = card.id === 'avoid'
+            ? [['forward_steps', 'Forward command time', 1, 100, 1, 's'], ['max_right_turns', 'Maximum turning time', 1, 20, 1, 's'], ...commonFields]
+            : [['follow_distance_m', 'Follow distance', 0.6, 3, 0.1, 'm'], ...commonFields]
+          return (
+            <section className={`panel navigation-mode-card ${active ? 'is-active' : ''}`} key={card.id} aria-labelledby={`heading-${card.id}`}>
+              <div className="navigation-card-heading"><span className="navigation-mode-number">{card.number}</span><span className={`status-pill ${active ? 'live' : ''}`}><i />{active ? walk?.stop_requested ? 'Stopping…' : 'Running' : running || handRunning ? 'Another mode active' : 'Ready'}</span></div>
+              <h2 id={`heading-${card.id}`}>{card.title}</h2>
+              <p className="navigation-description">{card.description}</p>
+              <div className="auto-walk-settings navigation-settings">
+                {fields.map(([name, label, min, max, step, unit]) => <label key={name}><span>{label}</span><div><input type="number" value={settings[name]} min={min} max={max} step={step} disabled={running || handRunning || Boolean(walkBusyAction)} onChange={updateSetting(card.id, name)} /><small>{unit}</small></div></label>)}
+              </div>
+              <p className="navigation-mode-note">{card.id === 'avoid' ? 'The forward limit counts command time in seconds, not footsteps or measured distance. Turning and waiting do not count.' : 'Marker: ArUco DICT_4X4_50 · ID 0. Any printed side length is supported; distance is measured from camera depth, so no size entry is needed. Keep the marker large enough in view for reliable detection and depth.'}</p>
+              {ownsEvent && event && <div className="auto-walk-status" aria-live="polite"><div className={`auto-walk-event ${event.type}`}><strong>{!running ? 'Last session: ' : ''}{event.message}</strong>{event.distance_m != null && <span>Clearance: {event.distance_m.toFixed(2)} m</span>}{event.completed_steps != null && <span>{event.completed_steps}/{event.target_steps} s forward · {event.completed_turns} s turning</span>}{event.marker_distance_m != null && <span>Marker: {event.marker_distance_m.toFixed(2)} m · target: {event.target_distance_m?.toFixed(2)} m</span>}</div></div>}
+              <div className="navigation-card-action">
+                {active
+                  ? <button type="button" className="button danger" disabled={walkBusyAction === 'stop-walk' || walk?.stop_requested} onClick={stopWalk}>{walkBusyAction === 'stop-walk' || walk?.stop_requested ? 'Stopping…' : 'Stop movement'}</button>
+                  : <button type="button" className="button primary" disabled={depthUnavailable || !walkOnline || running || handRunning || Boolean(busyAction) || Boolean(walkBusyAction) || walk?.configured === false} onClick={() => startWalk(card.id)}>{walkBusyAction === card.id ? 'Starting…' : card.action}</button>}
+              </div>
+            </section>
+          )
+        })}
+      </div>
+
+      <section className="panel navigation-perception" aria-labelledby="navigation-perception-title">
+        <div className="navigation-perception-heading">
+          <div><p className="eyebrow">SHARED CAMERA</p><h2 id="navigation-perception-title">Depth & travel corridor</h2><p>Shared by obstacle avoidance and marker following. Enable the ROS2 camera in System Services.</p></div>
+          <div className="ros2-controls">
+            <CameraSourceSelect status={stereo} disabled={running || handRunning || Boolean(busyAction) || Boolean(walkBusyAction)} onStatus={setStereo} onError={setError} />
+            {stereo?.views?.depth
+              ? <button type="button" className="button secondary" disabled={Boolean(busyAction)} onClick={stopDistance}>{busyAction === 'stop-distance' ? 'Stopping…' : 'Hide depth monitor'}</button>
+              : <button type="button" className="button secondary" disabled={depthUnavailable || Boolean(busyAction)} onClick={startDistance}>{busyAction === 'start-distance' ? 'Starting…' : 'Show depth monitor'}</button>}
           </div>
         </div>
-        <div className="auto-walk-actions marker-mode-select" role="group" aria-label="Walking mode">
-          <button type="button" className={`button ${settings.mode === 'avoid' ? 'primary' : 'secondary'}`} disabled={running || Boolean(walkBusyAction)} onClick={() => setSettings((current) => ({ ...current, mode: 'avoid' }))}>Avoid obstacles</button>
-          <button type="button" className={`button ${settings.mode === 'follow_marker' ? 'primary' : 'secondary'}`} disabled={running || Boolean(walkBusyAction)} onClick={() => setSettings((current) => ({ ...current, mode: 'follow_marker' }))}>Follow the marker</button>
-        </div>
-        {settings.mode === 'follow_marker' && <p className="marker-help">ArUco DICT_4X4_50 · ID 0 · printed edge 120 mm. Face the marker toward the selected camera. The robot follows at the chosen distance, waits when the marker is lost, and blocks forward motion when the corridor is obstructed.</p>}
-        <div className="auto-walk-settings">
-          {fields.map(([name, label, min, max, step, unit]) => <label key={name}><span>{label}</span><div><input type="number" value={settings[name]} min={min} max={max} step={step} disabled={running || Boolean(busyAction) || Boolean(walkBusyAction)} onChange={updateSetting(name)} /><small>{unit}</small></div></label>)}
-        </div>
-        <div className="auto-walk-status"><div className={`auto-walk-event ${event?.type || ''}`}><strong>{!walk?.running && event?.type === 'blocked' ? 'Previous run: ' : ''}{event?.message || 'Ready to start.'}</strong>{event?.marker_distance_m != null && <><span>Marker ID 0: {event.marker_distance_m.toFixed(2)} m · target {event.target_distance_m?.toFixed(2)} m · bearing {(event.bearing_rad * 180 / Math.PI).toFixed(1)}°</span><span>Forward command: {event.commanded_forward_m_s?.toFixed(2)} m/s · corridor: {event.clearance_m == null ? 'unreliable' : `${event.clearance_m.toFixed(2)} m`}</span></>}{event?.distance_m != null && <span>Measured clearance: {event.distance_m.toFixed(2)} m</span>}{event?.completed_steps != null && <span>{event.completed_steps}/{event.target_steps} s forward · {event.completed_turns} s turning</span>}</div></div>
-        {walk?.events?.some((item) => ['step'].includes(item.type)) && <div className="auto-walk-history">{walk.events.filter((item) => ['step'].includes(item.type)).map((item, index) => <div className={item.type} key={`${item.type}-${index}`}><strong>{item.type === 'step' ? 'Forward' : 'Turn right'}</strong><span>{item.message} Clearance {item.distance_m.toFixed(2)} m.</span></div>)}</div>}
+        <div className="navigation-clearance"><strong>{stereo?.obstacle_distance_m == null ? 'No reliable depth' : `${stereo.obstacle_distance_m.toFixed(2)} m clearance`}</strong><span>Center corridor · {stereo?.fps ?? 0} FPS · {stereo?.camera_source === 'd415' ? 'RealSense ROS2' : 'Robot stereo'}</span></div>
+        {stereo?.views?.depth && <div className="distance-camera-grid">
+          <Monitor title={stereo?.camera_source === 'd415' ? 'D415 camera' : 'Left camera'} view="left" running={busyAction !== 'stop-distance' && Boolean(stereo?.views?.left)} streamVersion={streamVersion} />
+          <Monitor title="Metric depth heatmap" view="depth" running={busyAction !== 'stop-distance' && Boolean(stereo?.views?.depth)} streamVersion={streamVersion} />
+        </div>}
+        <p className="navigation-mode-note">Depth monitoring alone does not move the robot. Hiding the monitor keeps depth available to a running movement session.</p>
       </section>
 
-      <div className="distance-camera-grid">
-        <Monitor title={stereo?.camera_source === 'd415' ? 'D415 camera' : 'Left camera'} view="left" running={busyAction !== 'stop-distance' && Boolean(stereo?.views?.left)} streamVersion={streamVersion} />
-        <Monitor title="Metric depth heatmap" view="depth" running={busyAction !== 'stop-distance' && Boolean(stereo?.views?.depth)} streamVersion={streamVersion} />
-      </div>
-      <section className="panel stereo-metrics-panel center-corridor-panel"><p className="eyebrow">CENTER TRAVEL CORRIDOR</p><h2>{stereo?.obstacle_distance_m == null ? 'No reliable depth' : `${stereo.obstacle_distance_m.toFixed(2)} m clearance`}</h2><p>The highlighted center rectangle is the only image region used to decide whether the robot moves forward or turns right.</p><div className="stereo-metrics"><div><strong>{stereo?.fps ?? '—'}</strong><span>FPS</span></div><div><strong>{stereo?.stereo_ms ?? '—'}</strong><span>Stereo ms</span></div><div><strong>{stereo?.camera_source === 'd415' ? 'D415' : 'Robot stereo'}</strong><span>Depth source</span></div><div><strong>{stereo?.pair_delta_ms ?? '—'}</strong><span>Pair delta ms</span></div></div></section>
-      <p className="stereo-safety-note">Stereo depth is a perception estimate, not a safety-rated collision sensor. Keep the emergency stop ready.</p>
+      <section className="navigation-hand-section" aria-label="03 Hand gesture control"><p className="eyebrow navigation-hand-label">03 · HAND GESTURE CONTROL</p><Ros2Panel mode="hand" movementBlocked={running || Boolean(walkBusyAction)} onMotionChange={setHandRunning} onCameraChange={setCameraStatus} /></section>
+      <p className="stereo-safety-note">Depth is a perception estimate, not a safety-rated collision sensor. Hand Control does not avoid obstacles. Keep the remote stop ready.</p>
     </div>
   )
 }
