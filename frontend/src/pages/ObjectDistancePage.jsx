@@ -165,7 +165,7 @@ export function ObjectDistancePage() {
 
       {(error || walk?.error || stereo?.error) && <p role="alert" className="error-message stereo-page-error">{error || walk?.error || stereo?.error}</p>}
 
-      {depthUnavailable && <p className="mode-detail">RGB-only mode is selected. Obstacle avoidance and marker following require RGB + Depth (15 FPS). Select RGB + Depth (15 FPS) in System Services.</p>}
+      {depthUnavailable && <p className="mode-detail">RGB-only mode is selected. Obstacle avoidance and marker following require RGB + Depth. Select RGB + Depth in System Services.</p>}
       <div className="navigation-mode-grid">
         {modeCards.map((card) => {
           const active = running && activeMode === card.id

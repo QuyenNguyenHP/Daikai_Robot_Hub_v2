@@ -432,7 +432,7 @@ class RobotStereoDetectionService:
 
     def acquire_depth_consumer(self, name: str) -> None:
         if self.camera_source == 'd415' and self.ros_camera is not None and not self.ros_camera.status().get('depth_enabled', True):
-            raise RobotStereoStateError('Depth is unavailable in RGB-only mode. Select RGB + Depth (15 FPS) in System Services.')
+            raise RobotStereoStateError('Depth is unavailable in RGB-only mode. Select RGB + Depth in System Services.')
         with self._condition:
             self._depth_consumers.add(name)
         try:

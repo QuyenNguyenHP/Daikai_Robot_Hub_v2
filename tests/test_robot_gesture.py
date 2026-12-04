@@ -1,10 +1,10 @@
 """Fail-closed gesture decisions and lease behavior. No physical commands."""
-import copy
 import threading
 import time
 import unittest
 from unittest.mock import Mock, patch
 
+from backend.gesture_landmarks import index_points_down
 from backend.robot_gesture import GesturePolicy, RobotGestureService, GestureControlError, ZERO
 from backend.robot_control import RobotControlService, RobotControlError
 
@@ -17,6 +17,35 @@ def payload(label='Open_Palm', source=100.0, received=10.0):
 
 
 class GestureTests(unittest.TestCase):
+    def test_saved_direction_survives_fresh_no_hand_until_stop(self):
+        for stop in ('Closed_Fist', 'Thumb_Up'):
+            with self.subTest(stop=stop):
+                policy = GesturePolicy(linear_speed=0.4)
+
+                def frame(source, label=None):
+                    value = payload(label, source, source)
+                    if label is None:
+                        value.update(status='NO_HAND', hands=[])
+                    return policy.update(value, now=source, wall_now=source)
+
+                self.assertEqual(frame(100.0), ZERO)
+                self.assertEqual(frame(100.1, 'Open_Palm'), (0.4, 0.0, 0.0))
+                for index in range(20):
+                    self.assertEqual(frame(100.5 + index * 0.1), (0.4, 0.0, 0.0))
+                self.assertEqual(frame(103.0, stop), ZERO)
+                self.assertEqual(frame(103.1), ZERO)
+
+    def test_stale_no_hand_clears_saved_direction(self):
+        policy = GesturePolicy()
+        self.assertGreater(policy.update(payload(), now=10, wall_now=100)[0], 0)
+        no_hand = payload(source=100.4, received=10.4)
+        no_hand.update(status='NO_HAND', hands=[])
+        self.assertGreater(policy.update(no_hand, now=10.4, wall_now=100.4)[0], 0)
+        self.assertEqual(policy.update(no_hand, now=10.9, wall_now=100.9), ZERO)
+        fresh = payload(source=101, received=11)
+        fresh.update(status='NO_HAND', hands=[])
+        self.assertEqual(policy.update(fresh, now=11, wall_now=101), ZERO)
+
     def test_hand_mode_confirmation_never_uses_cached_fsm(self):
         service = RobotControlService(network_interface='test')
         service._last_fsm_id = 811
@@ -39,26 +68,37 @@ class GestureTests(unittest.TestCase):
                 service.stream_velocity(lambda dt: (0.2, 0, 0), stop_event=threading.Event(), required_fsm_id=811)
         client.SetVelocity.assert_called_once_with(0.0, 0.0, 0.0, 1.0)
 
-    def test_stable_timestamp_required_and_direction_changes_stop_first(self):
-        policy = GesturePolicy(stable_time=0.3)
-        self.assertEqual(policy.update(payload(), now=10, wall_now=100), ZERO)
-        # Repeated file reads cannot satisfy the stability interval.
-        self.assertEqual(policy.update(payload(), now=10.31, wall_now=100.31), ZERO)
-        self.assertGreater(policy.update(payload(source=100.31, received=10.31), now=10.31, wall_now=100.31)[0], 0)
-        self.assertEqual(policy.update(payload('Thumb_Down', source=100.35, received=10.35), now=10.35, wall_now=100.35), ZERO)
-        self.assertLess(policy.update(payload('Thumb_Down', source=100.7, received=10.7), now=10.7, wall_now=100.7)[0], 0)
+    def test_first_valid_frame_sets_each_direction(self):
+        for label in ('Thumb_Down', 'Pointing_Down'):
+            with self.subTest(label=label):
+                policy = GesturePolicy(linear_speed=0.4)
+                self.assertEqual(policy.update(payload(), now=10, wall_now=100), (0.4, 0, 0))
+                reverse = payload(label, source=100.05, received=10.05)
+                self.assertEqual(policy.update(reverse, now=10.05, wall_now=100.05), (-0.4, 0, 0))
+                blank = payload(source=100.1, received=10.1)
+                blank.update(status='NO_HAND', hands=[])
+                self.assertEqual(policy.update(blank, now=10.1, wall_now=100.1), (-0.4, 0, 0))
+
+    def test_same_frame_cannot_rearm_after_recognition_stops(self):
+        policy = GesturePolicy()
+        frame = payload()
+        self.assertGreater(policy.update(frame, now=10, wall_now=100)[0], 0)
+        error = dict(frame, status='ERROR', hands=[])
+        self.assertEqual(policy.update(error, now=10, wall_now=100), ZERO)
+        self.assertEqual(policy.update(frame, now=10, wall_now=100), ZERO)
 
     def test_closed_fist_in_either_hand_immediately_stops(self):
         for reverse in (False, True):
-            policy = GesturePolicy(stable_time=0.3)
-            policy.update(payload(), now=10, wall_now=100)
-            self.assertGreater(policy.update(payload(source=100.31, received=10.31), now=10.31, wall_now=100.31)[0], 0)
+            policy = GesturePolicy()
+            self.assertGreater(policy.update(payload(), now=10, wall_now=100)[0], 0)
             value = payload(source=100.4, received=10.4)
             value['hands'].append({'gesture': 'Closed_Fist', 'score': 0.9})
             if reverse:
                 value['hands'].reverse()
             self.assertEqual(policy.update(value, now=10.4, wall_now=100.4), ZERO)
-            self.assertEqual(policy.update(payload(source=100.5, received=10.5), now=10.5, wall_now=100.5), ZERO)
+            blank = payload(source=100.5, received=10.5)
+            blank.update(status='NO_HAND', hands=[])
+            self.assertEqual(policy.update(blank, now=10.5, wall_now=100.5), ZERO)
 
     def test_invalid_missing_stale_future_reordered_and_conflicting_data_stop(self):
         cases = [{}, payload(source=99), payload(source=101), payload(received=8),
@@ -83,7 +123,7 @@ class GestureTests(unittest.TestCase):
     def test_prearm_frames_cannot_authorize_movement(self):
         policy = GesturePolicy(armed_at=100.0)
         self.assertEqual(policy.update(payload(), now=10, wall_now=100), ZERO)
-        self.assertIsNone(policy.candidate)
+        self.assertIsNone(policy.active_gesture)
 
     def test_expired_lease_cannot_be_renewed(self):
         service = RobotGestureService(Mock(), Mock())
@@ -139,3 +179,22 @@ class GestureTests(unittest.TestCase):
         self.assertEqual(check.call_count, 2)
         self.assertEqual(client.SetVelocity.call_args.args[:3], ZERO)
         self.assertFalse(service.status()['busy'])
+
+
+class GestureLandmarkTests(unittest.TestCase):
+    def test_pointing_down_with_folded_fingers(self):
+        points = [{'x': 0.5, 'y': 0.35} for _ in range(21)]
+        for joint, x, y in (
+            (5, 0.6, 0.5), (6, 0.6, 0.57), (7, 0.6, 0.63), (8, 0.6, 0.68),
+            (10, 0.55, 0.59), (12, 0.55, 0.48), (14, 0.49, 0.57),
+            (16, 0.49, 0.48), (17, 0.45, 0.5), (18, 0.45, 0.56), (20, 0.45, 0.48),
+        ):
+            points[joint] = {'x': x, 'y': y}
+        self.assertTrue(index_points_down(points, 640, 480))
+        self.assertFalse(index_points_down([dict(point, y=1 - point['y']) for point in points], 640, 480))
+        extended = list(points)
+        extended[12] = {'x': 0.55, 'y': 0.68}
+        self.assertFalse(index_points_down(extended, 640, 480))
+        bent = list(points)
+        bent[8] = {'x': 0.6, 'y': 0.55}
+        self.assertFalse(index_points_down(bent, 640, 480))

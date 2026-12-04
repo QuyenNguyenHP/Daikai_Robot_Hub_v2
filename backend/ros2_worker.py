@@ -15,6 +15,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy, HistoryPolicy
 from sensor_msgs.msg import Image, CameraInfo
 from std_msgs.msg import String
 
+from backend.gesture_landmarks import index_points_down
 from backend.ros2_camera import TOPICS
 
 
@@ -34,7 +35,7 @@ def atomic_json(path, payload):
 
 
 class CameraBridge(Node):
-    def __init__(self, directory):
+    def __init__(self, directory, bridge_hz=20):
         super().__init__('robot_hub_camera_bridge')
         self.directory = Path(directory)
         self.cv = CvBridge()
@@ -46,7 +47,7 @@ class CameraBridge(Node):
         for key, kind in (('color', Image), ('aligned_depth', Image), ('aligned_depth_info', CameraInfo)):
             self.create_subscription(kind, TOPICS[key], lambda msg, key=key: self.latest.__setitem__(key, msg), QOS)
         self.create_subscription(String, TOPICS['gesture'], self.gesture, QOS)
-        self.create_timer(0.05, self.process)
+        self.create_timer(1.0 / bridge_hz, self.process)
         self.create_timer(0.5, self.status)
 
     def gesture(self, message):
@@ -137,11 +138,8 @@ class HandGestureNode(Node):
         super().__init__('robot_hub_hand_gesture')
         import mediapipe as mp
         self.mp = mp
-        self.engine = mp.tasks.vision.GestureRecognizer.create_from_options(
-            mp.tasks.vision.GestureRecognizerOptions(
-                base_options=mp.tasks.BaseOptions(model_asset_path=model),
-                running_mode=mp.tasks.vision.RunningMode.VIDEO, num_hands=2,
-                canned_gestures_classifier_options=mp.tasks.components.processors.ClassifierOptions(score_threshold=0.6)))
+        from backend.gesture_options import recognizer_options
+        self.engine = mp.tasks.vision.GestureRecognizer.create_from_options(recognizer_options(mp, model))
         self.cv = CvBridge()
         self.directory = Path(directory)
         self.latest = None
@@ -196,6 +194,9 @@ class HandGestureNode(Node):
                 points = [{'x': float(p.x), 'y': float(p.y), 'z': float(p.z)} for p in landmarks]
                 if not all(math.isfinite(v) for p in points for v in p.values()):
                     continue
+                if gesture in ('None', 'Pointing_Up') and index_points_down(points, bgr.shape[1], bgr.shape[0]):
+                    # A geometric match is binary and supplies no model probability.
+                    gesture, score = 'Pointing_Down', 1.0
                 hands.append({'gesture': gesture, 'score': score if gesture != 'None' else 0.0,
                               'landmarks': points})
                 pixels = [(int(p.x * bgr.shape[1]), int(p.y * bgr.shape[0])) for p in landmarks]
@@ -231,11 +232,12 @@ def main():
     parser.add_argument('mode', choices=['bridge', 'gesture'])
     parser.add_argument('path')
     parser.add_argument('directory', nargs='?')
+    parser.add_argument('--bridge-hz', type=int, choices=(20, 30), default=20)
     args = parser.parse_args()
     rclpy.init(args=[])
     node = None
     try:
-        node = CameraBridge(args.path) if args.mode == 'bridge' else HandGestureNode(args.path, args.directory)
+        node = CameraBridge(args.path, args.bridge_hz) if args.mode == 'bridge' else HandGestureNode(args.path, args.directory)
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass

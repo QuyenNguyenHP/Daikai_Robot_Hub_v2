@@ -5,10 +5,17 @@ from pathlib import Path
 
 def ros_environment():
     env = os.environ.copy()
+    localhost_only = env.get('ROS_LOCALHOST_ONLY', '1')
     env['PYTHONNOUSERSITE'] = '1'
     # Do not inherit a backend virtualenv's Python search path into ROS.
     env.pop('PYTHONHOME', None)
     env.pop('PYTHONPATH', None)
+    # Unitree's Cyclone interface selection must not leak into ROS workers.
+    env.pop('CYCLONEDDS_URI', None)
+    if env.get('R1_ROS_RMW_IMPLEMENTATION'):
+        env['RMW_IMPLEMENTATION'] = env['R1_ROS_RMW_IMPLEMENTATION']
+    if env.get('R1_ROS_CYCLONEDDS_URI'):
+        env['CYCLONEDDS_URI'] = env['R1_ROS_CYCLONEDDS_URI']
     prefix = Path(env.get('R1_ROS_PREFIX', '/opt/ros/' + env.get('ROS_DISTRO', 'jazzy')))
     if not (prefix / 'share').is_dir():
         raise RuntimeError('ROS2 not found at %s. Set R1_ROS_PREFIX.' % prefix)
@@ -47,7 +54,12 @@ def ros_environment():
         read(package)
     # ROS and Unitree must use separate DDS domains/participants.
     env['ROS_DOMAIN_ID'] = env.get('R1_CAMERA_ROS_DOMAIN_ID', '42')
-    env.setdefault('ROS_LOCALHOST_ONLY', '1')
+    # ROS package hooks default this to 0; our camera workers default to local.
+    env['ROS_LOCALHOST_ONLY'] = localhost_only
+    if env.get('RMW_IMPLEMENTATION') == 'rmw_cyclonedds_cpp' and env['ROS_LOCALHOST_ONLY'] == '1' and not env.get('CYCLONEDDS_URI'):
+        env['CYCLONEDDS_URI'] = ('<CycloneDDS><Domain><General><NetworkInterfaceAddress>lo</NetworkInterfaceAddress>'
+                                '<AllowMulticast>false</AllowMulticast></General><Discovery><ParticipantIndex>auto</ParticipantIndex>'
+                                '<Peers><Peer Address="localhost"/></Peers></Discovery></Domain></CycloneDDS>')
     env['OMP_NUM_THREADS'] = '1'
     env['OPENBLAS_NUM_THREADS'] = '1'
     return env

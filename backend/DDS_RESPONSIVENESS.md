@@ -51,7 +51,8 @@ Keep subscriptions bounded in number and close them on shutdown. Restarting the 
 The ROS2 RealSense path (`ros2_camera.py`, `ros2_worker.py`) runs ROS/MediaPipe
 in separate subprocesses and defaults to ROS domain 42. It must not initialize
 ROS in the shared Unitree process. ROS sensor readers use BestEffort/KeepLast(1),
-and conversion polls the newest image at 20 Hz. Gesture commands reuse
+and conversion polls the newest image at 20 Hz for 15 FPS camera profiles or
+30 Hz for 30 FPS profiles. Gesture commands reuse
 `RobotControlService.stream_velocity`; gesture perception/graph/status reads
 never hold a robot movement lock. Camera/result source timestamps must survive
 the local IPC boundary. Read-only status endpoints must not start nodes.

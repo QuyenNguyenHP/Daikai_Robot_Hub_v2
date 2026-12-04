@@ -15,19 +15,19 @@ class GestureControlError(RuntimeError):
 
 
 class GesturePolicy:
-    """Pure fail-closed policy. Stable time uses advancing camera timestamps."""
-    def __init__(self, linear_speed=0.2, turn_speed=0.4, stable_time=0.3, armed_at=0.0):
+    """Remember the accepted gesture while fresh frames confirm a live feed."""
+    def __init__(self, linear_speed=0.2, turn_speed=0.4, armed_at=0.0):
         self.linear_speed = linear_speed
         self.turn_speed = turn_speed
-        self.stable_time = stable_time
         self.armed_at = armed_at
-        self.candidate = None
-        self.since = None
         self.last_source = 0.0
+        self.active_gesture = None
+        self.active_velocity = ZERO
         self.label = 'Waiting for a fresh hand'
 
     def reset(self, label):
-        self.candidate = self.since = None
+        self.active_gesture = None
+        self.active_velocity = ZERO
         self.label = label
         return ZERO
 
@@ -39,10 +39,18 @@ class GesturePolicy:
             if (not math.isfinite(source) or not math.isfinite(received)
                     or not 0 <= now - received <= MAX_AGE
                     or not 0 <= wall_now - source <= MAX_AGE
-                    or source <= self.armed_at or source < self.last_source
-                    or payload.get('status') != 'TRACKING'):
+                    or source <= self.armed_at or source < self.last_source):
                 return self.reset('Stopped: missing or stale ROS gesture')
+            new_frame = source > self.last_source
+            self.last_source = source
             hands = payload.get('hands', [])
+            status = payload.get('status')
+            if status == 'NO_HAND' and hands == []:
+                self.label = ('Holding ' + self.active_gesture if self.active_gesture
+                              else 'Waiting for a gesture')
+                return self.active_velocity
+            if status != 'TRACKING':
+                return self.reset('Stopped: recognition unavailable')
             if not isinstance(hands, list) or not hands:
                 return self.reset('Stopped: no hand')
             labels = []
@@ -53,22 +61,23 @@ class GesturePolicy:
                 labels.append(hand.get('gesture'))
             if 'Closed_Fist' in labels:
                 return self.reset('Stopped: closed fist')
+            if 'Thumb_Up' in labels:
+                return self.reset('Stopped: thumb up')
             if len(set(labels)) != 1:
                 return self.reset('Stopped: conflicting hands')
             label = labels[0]
             commands = {'Open_Palm': (self.linear_speed, 0.0, 0.0),
                         'Thumb_Down': (-self.linear_speed, 0.0, 0.0),
+                        'Pointing_Down': (-self.linear_speed, 0.0, 0.0),
                         'Pointing_Up': (0.0, 0.0, -self.turn_speed)}
             if label not in commands:
                 return self.reset('Stopped: unmapped gesture')
-            self.last_source = source
-            if label != self.candidate:
-                self.candidate, self.since = label, source
-            if source - self.since < self.stable_time:
-                self.label = 'Waiting for stable ' + label
-                return ZERO
-            self.label = label
-            return commands[label]
+            if not new_frame:
+                return self.active_velocity
+            self.active_gesture = label
+            self.active_velocity = commands[label]
+            self.label = 'Holding ' + label
+            return self.active_velocity
         except (KeyError, TypeError, ValueError, AttributeError, OverflowError):
             return self.reset('Stopped: invalid gesture result')
 

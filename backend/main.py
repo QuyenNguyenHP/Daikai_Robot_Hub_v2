@@ -689,7 +689,7 @@ def robot_stereo_detection(request: Request) -> RobotStereoDetectionService:
 
 class Ros2StartRequest(BaseModel):
     external_camera: bool = False
-    profile: Literal['rgb_depth', 'hand_rgb'] = 'rgb_depth'
+    profile: Literal['rgb_depth', 'rgb_depth_30', 'hand_rgb'] = 'rgb_depth'
 
 
 class GestureStartRequest(BaseModel):
@@ -1039,3 +1039,10 @@ async def development_control(command: DevelopmentCommand, request: Request):
         return await run_in_threadpool(execute)
     except Exception as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+# Optional single-port deployment for the built React UI. Register after APIs.
+if os.getenv('R1_SERVE_FRONTEND', '').lower() in {'1', 'true', 'yes'}:
+    from pathlib import Path
+    from fastapi.staticfiles import StaticFiles
+    app.mount('/', StaticFiles(directory=str(Path(__file__).resolve().parents[1] / 'frontend/dist'), html=True), name='frontend')

@@ -29,12 +29,17 @@ and periodically. Legacy dry-run API endpoints remain available for diagnostics.
 | --- | --- |
 | Open_Palm | Forward, default 0.4 m/s |
 | Thumb_Down | Backward, default 0.4 m/s |
+| Pointing_Down | Backward, default 0.4 m/s |
 | Pointing_Up | Turn right, default 0.4 rad/s |
 | Closed_Fist in either hand | Zero velocity immediately at the next control update |
-| Missing, conflicting, unknown, low-confidence or stale hands | Zero velocity |
+| Thumb up | Zero velocity and clear the saved direction |
+| Fresh frame with no hand | Keep the saved direction, if one was accepted |
+| Conflicting, unknown, low-confidence or stale result | Zero velocity and clear the saved direction |
 
-A direction requires 0.3 seconds of **advancing source-image timestamps**.
-Switching direction stops first and requires a new stable gesture. RGB/result
+A direction takes effect on the first valid detection from a fresh frame.
+The index-down gesture uses the direction and shape of the hand landmarks in the camera image.
+Once accepted, the direction stays active while fresh results report no hand.
+Each session starts at zero. The velocity controller passes through zero before reversing. RGB/result
 age must be within 0.4 seconds. A browser lease expires after 2 seconds without
 heartbeats; hiding the tab/leaving the page requests stop. Refreshing a status
 file or receiving a delayed inference result cannot renew image freshness.
@@ -52,11 +57,29 @@ available. A zero request/accepted velocity is not confirmation that the robot
 has physically stopped. Existing SDK command horizons (1 second), RPC timeout
 and firmware behavior still determine physical response time.
 
+## Jetson Orin Nano with ROS2 Foxy
+
+Robot Hub can use the existing JetPack 5 Python 3.8 backend environment.
+Set `R1_ROS_PREFIX=/opt/ros/foxy` for the camera processes. The RealSense 4.51
+launch file uses a separate set of profile arguments that Hub detects at startup.
+For the tested Orin profile set `R1_ROS_RMW_IMPLEMENTATION=rmw_cyclonedds_cpp`.
+With local discovery enabled the ROS participants use loopback in domain 42.
+
+In RGB + Depth mode the Foxy driver requests 424×240 RGB and 480×270 raw
+depth at 15 FPS or 30 FPS, aligns depth to RGB, and omits infrared and point cloud to
+reduce processing load. RGB-only mode requests 640×480 at 30 FPS. Allow
+several seconds for the USB reset and the first fresh frame after starting.
+
+Set `R1_GESTURE_PYTHON` to the separate Python 3.8 ARM64 environment using
+MediaPipe 0.10.9 and `R1_GESTURE_MODEL` to the gesture model. Set
+`R1_SERVE_FRONTEND=true` to serve an existing `frontend/dist` build on the
+same port as the API.
+
 ## Streams
 
 The official `realsense2_camera` driver owns the USB device and publishes the
 streams supported by D415, with color, depth, infrared1/2, depth alignment,
-point cloud and TF enabled. System Services offers two 640×480 profiles: RGB + Depth at 15 FPS (`rgb_depth`), and Hand Control RGB-only at 30 FPS (`hand_rgb`). RGB-only disables depth, infrared, synchronization, alignment and point cloud. Obstacle avoidance and marker following are blocked without depth. Stop consumers and the camera before changing profiles. Actual delivered/inference FPS depends on hardware and exposure. D415 has no
+point cloud and TF enabled. System Services offers RGB + Depth at 15 FPS (`rgb_depth`) or 30 FPS over USB 3 (`rgb_depth_30`), and Hand Control RGB-only at 30 FPS (`hand_rgb`). The configured sensor rate can be higher than the rate of fresh RGB/depth pairs delivered to the Hub. RGB-only disables depth, infrared, synchronization, alignment and point cloud. Obstacle avoidance and marker following are blocked without depth. Stop consumers and the camera before changing profiles. Actual delivered/inference FPS depends on hardware and exposure. D415 has no
 IMU, so no synthetic accelerometer/gyro data is generated. Metadata/extrinsics
 are the driver's own outputs, depending on its installed version.
 

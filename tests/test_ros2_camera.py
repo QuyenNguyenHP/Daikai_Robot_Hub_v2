@@ -12,6 +12,28 @@ from backend.ros2_camera import Ros2CameraService, Ros2CameraError, Ros2Capture
 
 
 class Ros2CameraTests(unittest.TestCase):
+    def test_foxy_driver_uses_legacy_profile_arguments(self):
+        with tempfile.TemporaryDirectory() as directory:
+            prefix = Path(directory)
+            launch_file = prefix / 'share/realsense2_camera/launch/rs_launch.py'
+            launch_file.parent.mkdir(parents=True)
+            launch_file.write_text("configurable_parameters = ['rgb_camera.profile', 'depth_module.profile']")
+            service = Ros2CameraService()
+            try:
+                with patch.dict('os.environ', {'R1_ROS_PREFIX': directory}), patch('backend.ros2_camera.ros_environment', return_value={'ROS_DISTRO': 'foxy'}), patch.object(service, '_launch') as launch:
+                    service.start(profile='rgb_depth')
+                    command = launch.call_args_list[0].args[1]
+                    self.assertIn('rgb_camera.profile:=424x240x15', command)
+                    self.assertIn('depth_module.profile:=480x270x15', command)
+                    self.assertNotIn('camera_namespace:=/', command)
+                    self.assertIn('enable_depth:=true', command)
+                    self.assertIn('align_depth.enable:=true', command)
+                    self.assertIn('pointcloud.enable:=false', command)
+                    self.assertIn('enable_infra2:=false', command)
+                    self.assertFalse(any('color_profile:=' in arg for arg in command))
+            finally:
+                service.shutdown()
+
     def test_rgb_live_does_not_flicker_with_slow_graph_updates(self):
         service = Ros2CameraService()
         service._external = True
@@ -31,12 +53,13 @@ class Ros2CameraTests(unittest.TestCase):
                 self.assertFalse(service.status()['connected'])
 
     def test_camera_profiles_set_rate_and_depth_streams_together(self):
-        for profile, fps, depth in [('rgb_depth', 15, 'true'), ('hand_rgb', 30, 'false')]:
+        for profile, fps, depth in [('rgb_depth', 15, 'true'), ('rgb_depth_30', 30, 'true'), ('hand_rgb', 30, 'false')]:
             service = Ros2CameraService()
             try:
                 with patch('backend.ros2_camera.ros_environment', return_value={}), patch.object(service, '_launch') as launch:
                     service.start(profile=profile)
                     camera_command = launch.call_args_list[0].args[1]
+                    self.assertEqual(launch.call_args_list[1].args[1][-2:], ['--bridge-hz', str(max(20, fps))])
                     for key in ('rgb_camera.color_profile', 'depth_module.depth_profile', 'depth_module.infra_profile'):
                         self.assertIn(key + ':=640x480x%d' % fps, camera_command)
                     for key in ('enable_depth', 'enable_infra1', 'enable_infra2', 'enable_sync', 'align_depth.enable', 'pointcloud.enable'):

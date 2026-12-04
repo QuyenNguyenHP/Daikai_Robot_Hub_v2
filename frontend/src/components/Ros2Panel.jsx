@@ -145,10 +145,10 @@ export function Ros2Panel({ mode = 'hand', movementBlocked = false, onMotionChan
         <span className={`status-pill ${online && status?.connected ? 'live' : ''}`}><i />{!online ? 'Offline' : status?.connected ? 'RGB live' : status?.running ? 'Waiting for camera' : 'Stopped'}</span>
       </div>
       {cameraOnly && <>
-      <p className="mode-detail">One ROS2 camera supplies Console, depth monitoring and Robot Navigation. RGB + Depth runs at 15 FPS. Hand Control uses RGB only at 30 FPS, without depth, infrared or point cloud. Stop camera consumers and the camera before changing mode.</p>
+      <p className="mode-detail">One ROS2 camera supplies Console, depth monitoring and Robot Navigation. RGB + Depth offers 15 FPS or 30 FPS over USB 3. Hand Control uses RGB only at 30 FPS, without depth, infrared or point cloud. Stop camera consumers and the camera before changing mode.</p>
       <div className="ros2-controls">
         <label className="ros2-check"><input type="checkbox" checked={external} disabled={locked || status?.active} onChange={(e) => setExternal(e.target.checked)} />Use an existing ROS2 camera publisher</label>
-        <label className="ros2-check">Camera mode <select value={profile} disabled={locked || status?.active || external} onChange={(e) => setProfile(e.target.value)}><option value="rgb_depth">RGB + Depth · 15 FPS</option><option value="hand_rgb">Hand Control · RGB only · 30 FPS</option></select></label>
+        <label className="ros2-check">Camera mode <select value={profile} disabled={locked || status?.active || external} onChange={(e) => setProfile(e.target.value)}><option value="rgb_depth">RGB + Depth · 15 FPS</option><option value="rgb_depth_30">RGB + Depth · 30 FPS (USB 3)</option><option value="hand_rgb">Hand Control · RGB only · 30 FPS</option></select></label>
         {status?.active
           ? <button className="button secondary" disabled={locked || !status?.can_stop || motion?.running} onClick={() => run('stop-camera', stopRos2Camera)}>Stop ROS2 camera</button>
           : <button className="button primary" disabled={locked || status?.configured === false} onClick={() => run('camera', () => startRos2Camera(external, profile))}>Start ROS2 camera</button>}
@@ -166,7 +166,7 @@ export function Ros2Panel({ mode = 'hand', movementBlocked = false, onMotionChan
         <label>Linear speed (m/s)<input type="number" min="0.01" max="0.5" step="0.01" value={linear} disabled={motion?.running} onChange={(e) => setLinear(Number(e.target.value))} /></label>
         <label>Turn speed (rad/s)<input type="number" min="0.01" max="0.8" step="0.01" value={turn} disabled={motion?.running} onChange={(e) => setTurn(Number(e.target.value))} /></label>
       </div>
-      <p className="mode-detail">Open palm → forward · Thumb down → backward · Pointing up → turn right · Closed fist → stop. Hold a direction for 0.3 s. Missing, uncertain or stale hands stop movement. Gesture mode does not avoid obstacles.</p>
+      <p className="mode-detail">Open palm → forward · Index finger down or thumb down → backward · Index finger up → turn right · Closed fist or thumb up → stop. The first valid detection sets the direction. Lowering your hand keeps the last direction active while recognition receives fresh images. Hand control does not avoid obstacles.</p>
       <div className="ros2-controls">
         {motion?.running
           ? <button className="button danger" disabled={motion.stop_requested} onClick={() => run('stop-motion', stopGestureControl)}>{motion.stop_requested ? 'Stopping…' : 'Stop gesture control'}</button>

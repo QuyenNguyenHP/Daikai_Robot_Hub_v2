@@ -46,17 +46,15 @@ The direct Python packages are declared in [`requirements.txt`](requirements.txt
 - **ONNX** — stores the pretrained YuNet and SFace models.
 - **NumPy** — processes images and embeddings and calculates similarity scores.
 - **Cosine similarity** — compares a detected face embedding with enrolled embeddings.
-- **NPZ** — stores compressed face embeddings in `data/embeddings.npz`.
-- **JSON** — stores enrollment metadata in `data/metadata.json`.
-- **JPEG** — stores enrolled face crops and transports camera snapshots and frames.
+- **NPZ** — stores enrolled names and compressed face embeddings in `data/embeddings.npz` by default.
+- **JPEG** — encodes live vision frames for browser display.
 
-The main recognition implementation is in [`backend/face_service.py`](backend/face_service.py), with shared model and data utilities in [`backend/common.py`](backend/common.py).
+See [live recognition](backend/vision_faces.py), [photo enrollment](backend/face_enrollment.py), and the [shared embedding store](backend/face_database.py).
 
 ## 4. Unitree R1 Robot Integration
 
 - **Unitree SDK2 Python (`unitree_sdk2py`)** — communicates with the Unitree R1 robot.
 - **Cyclone DDS / DDS** — provides the underlying real-time communication layer.
-- **Unitree `VideoClient`** — receives images from the robot camera.
 - **Unitree `LocoClient`** — sends movement commands and queries the locomotion FSM mode.
 - **Unitree `AudioClient`** — streams PCM audio to the robot speaker.
 - **Unitree DDS BMS messages** — provide live battery telemetry.
@@ -68,7 +66,6 @@ The robot services use environment variables including:
 
 The integration is implemented in:
 
-- [`backend/robot_camera.py`](backend/robot_camera.py)
 - [`backend/robot_control.py`](backend/robot_control.py)
 - [`backend/robot_battery.py`](backend/robot_battery.py)
 - [`backend/robot_audio.py`](backend/robot_audio.py)
@@ -98,15 +95,65 @@ the browser.
 
 The Unitree SDK is an optional external dependency and is loaded only when robot functionality is used. It is not listed in the project's main `requirements.txt` because it has a separate installation process.
 
-## 5. Stereo Object Distance and YOLO-World
+## 5. Camera Perception and Robot Navigation
 
-The Object Distance page combines the R1 stereo streams with YOLO-World object
-detection. The implementation is in
-[`backend/robot_stereo_detection.py`](backend/robot_stereo_detection.py), and
-its camera/calibration helpers and assets are in
-[`backend/r1_yolo_world_stereo/`](backend/r1_yolo_world_stereo/).
+Console Vision and depth-based Robot Navigation share a camera pipeline.
+RealSense D415 over ROS2 is the default source. Robot stereo over RTP is also
+selectable. Hand Control subscribes to the RealSense RGB topic.
 
-### Runtime pipeline
+### RealSense ROS2 and MediaPipe
+
+- **`realsense2_camera` and librealsense** own the RealSense USB connection.
+  ROS2 publishes native RGB and, in depth profiles, aligned depth with
+  camera calibration. The main topics are `/camera/color/image_raw`,
+  `/camera/aligned_depth_to_color/image_raw`, and
+  `/camera/aligned_depth_to_color/camera_info`.
+- **`rclpy`, `sensor_msgs`, `std_msgs`, and `cv_bridge`** run in ROS2
+  subprocesses. Image readers retain the latest sample using Best Effort
+  and Keep Last (1). ROS2 uses domain 42 and local discovery by default,
+  separate from the Unitree SDK DDS participant.
+- **The camera bridge** polls at 20 Hz for the 15 FPS profile and 30 Hz for
+  both 30 FPS profiles. It validates RGB and aligned depth timestamps and
+  calibration before publishing the newest image bundle through atomic
+  local files, using `/dev/shm` when available. Bridge polling, sensor FPS,
+  fresh RGB/depth pair rate, and inference FPS measure different stages.
+- **MediaPipe Tasks Gesture Recognizer** processes the latest RGB frame in
+  a separate worker at up to 30 Hz. The canned model handles standard
+  gestures. A landmark geometry check adds index-down recognition using
+  the direction of the index finger in the image and the bend of the other
+  fingers. Results with source timestamps go to `/hand_gesture/result`
+  as JSON in `std_msgs/String`. The annotated preview uses
+  `/hand_gesture/image`.
+- **The gesture controller** accepts the first valid detection without a
+  hold interval. It keeps the accepted direction through fresh no-hand
+  frames and clears it on a stop gesture or invalid perception. Hardware
+  enable requires live ROS2 RGB and fresh confirmation of FSM `811`.
+  The shared velocity controller applies motion limits and passes through
+  zero when reversing. Camera results expire after 0.4 seconds, and the
+  browser lease expires after 2 seconds without a heartbeat.
+
+The PC setup uses ROS2 Jazzy. The Jetson Orin Nano JetPack 5 setup uses
+ROS2 Foxy with Python 3.8, the RealSense 4.51 driver, and a separate ARM64
+MediaPipe environment. On that Jetson profile the driver requests 424×240
+RGB and 480×270 raw depth at 15 or 30 FPS. Depth is aligned to RGB, and
+infrared and point cloud are disabled to reduce load. The RGB-only profile
+requests 640×480 at 30 FPS. See the [ROS2 setup and topic reference](backend/ROS2.md)
+and [DDS responsiveness notes](backend/DDS_RESPONSIVENESS.md).
+
+### Depth-based navigation
+
+Obstacle avoidance uses metric depth in the travel corridor and counts
+elapsed forward-command seconds. Marker following uses OpenCV ArUco
+`DICT_4X4_50`, ID `0`, and metric depth sampled at the marker to estimate
+distance. The selected follow distance is independent of the marker's
+printed side length. These modes require depth when using RealSense.
+See the [navigation loop](backend/robot_auto_walk.py) and
+[marker detector](backend/robot_marker.py).
+
+### Robot stereo and YOLO-World
+
+The RTP stereo path uses [the vision service](backend/robot_stereo_detection.py)
+and [its calibration and capture helpers](backend/r1_yolo_world_stereo/).
 
 ```text
 R1 stereo service
@@ -119,7 +166,7 @@ R1 stereo service
   -> YOLO-World GPU inference on the rectified left image
   -> median depth from the central portion of each detection
   -> annotated detection image + disparity preview as MJPEG
-  -> React Object Distance page
+  -> Console Vision and Robot Navigation depth views
 ```
 
 - **YOLO-World** — detects the configured English object prompts, such as
@@ -227,8 +274,8 @@ newer annotations such as `dict[str, object]` and `str | None` without changing
 the API implementation.
 
 Ultralytics 8.3.0 uses OpenAI CLIP directly and does not provide
-`ultralytics.nn.text_model`. The Object Distance backend therefore supports
-both its legacy CLIP API and the newer Ultralytics text-model API. A misleading
+`ultralytics.nn.text_model`. The vision service supports both the legacy
+CLIP API and the newer Ultralytics text-model API. A misleading
 "Ultralytics is not installed" error can otherwise be caused by importing the
 newer-only `text_model` module in an installed 8.3.0 environment.
 
@@ -273,9 +320,7 @@ cd /home/unitree/Daikai_Robot_Hub_v2
 R1_YOLO_DEVICE=cuda:0 python -m backend eth0
 ```
 
-Replace `eth0` with the actual R1-facing network interface. The ordinary video
-viewer and Object Distance both use the right stereo stream on UDP 5003, so the
-application prevents them from running concurrently.
+Replace `eth0` with the actual R1-facing network interface.
 
 For a `systemd` deployment, do not use `/usr/bin/python3` or an old Python 3.10
 environment in `ExecStart`. Point it explicitly to the GPU environment, for
@@ -312,12 +357,15 @@ The selected tools generate and normalize speech as 16 kHz, mono, 16-bit PCM WAV
 - **JPEG snapshots** — return individual robot-camera frames.
 - **MJPEG (`multipart/x-mixed-replace`)** — streams live robot-camera frames.
 - **CORS** — supports frontend and backend development on different origins.
-- **WebSockets** — publish battery, robot mode, and stereo-detection status
-  updates to the frontend.
+- **WebSockets** — publish battery, robot mode, ROS2 camera, and vision
+  status updates to the frontend.
 
-The Object Distance API includes `/api/robot/stereo/status`,
+The vision API includes `/api/robot/stereo/status`,
 `/api/robot/stereo/start`, `/api/robot/stereo/stop`,
 `/api/robot/stereo/classes`, `/api/robot/stereo/ws`, and live MJPEG streams.
+The camera lifecycle uses `/api/robot/ros2/start` and
+`/api/robot/ros2/stop`. The Hand Control UI enables recognition and movement
+through `/api/robot/hand-control/enable`.
 
 ## 8. Deployment and Operating Environment
 
@@ -326,10 +374,13 @@ The Object Distance API includes `/api/robot/stereo/status`,
 - **Apache `rewrite` module** — supports frontend client-side paths.
 - **Apache `headers` module** — manages required HTTP headers.
 - **systemd** — runs the backend automatically as a Linux service.
+- **FastAPI static serving** — serves the existing `frontend/dist` build on
+  the API port when `R1_SERVE_FRONTEND=true`, as used on the Jetson deployment.
 - **Raspberry Pi OS, Debian, or Ubuntu Linux** — documented deployment environments.
 - **Python `venv` and pip** — isolate and install Python packages.
 
-Deployment instructions are available in [`APACHE2_LAN_SETUP_vi.md`](APACHE2_LAN_SETUP_vi.md).
+See the [setup guide](SETUP.md), [JetPack 5 deployment profile](deploy/jetpack5/README.md),
+and [RealSense ROS2 configuration](backend/ROS2.md).
 
 ## 9. Source and Data Formats
 
@@ -344,6 +395,7 @@ Deployment instructions are available in [`APACHE2_LAN_SETUP_vi.md`](APACHE2_LAN
 | `.npz` | Compressed NumPy face embeddings |
 | `.onnx` | Pretrained face detection and recognition models |
 | `.pt` | YOLO-World and CLIP PyTorch model weights |
+| `.task` | MediaPipe gesture recognizer model |
 | `.jpg` / `.png` | Face samples and frontend image assets |
 | `.md` | Project documentation |
 
@@ -353,7 +405,8 @@ Deployment instructions are available in [`APACHE2_LAN_SETUP_vi.md`](APACHE2_LAN
 Frontend:   React + JavaScript/JSX + HTML + CSS + Vite
 Build:      Node.js + npm
 Backend:    Python + FastAPI + Uvicorn + Pydantic
-Vision/AI:  OpenCV + YOLO-World + CLIP + PyTorch CUDA + NumPy
+Camera:     RealSense D415 / ROS2 or Unitree RTP stereo
+Vision/AI:  OpenCV + MediaPipe + YOLO-World + CLIP + PyTorch CUDA + NumPy
 Robot:      Unitree SDK2 Python + Cyclone DDS
 Audio:      Unitree PlayStream + Voice AI server + pico2wave/espeak + FFmpeg/SoX
 Deployment: Apache2 + systemd + Linux + Jetson Orin Nano / JetPack

@@ -114,6 +114,9 @@ def main():
             assert not service.status()['running']
         print(json.dumps({'cycles': 2, 'fresh_frames': frames, 'stale_depth_rejected': True,
                           'stale_rgb_rejected': True, 'recognition_checked': args.recognition}))
+    except Exception:
+        print(json.dumps(service.status()), file=sys.stderr, flush=True)
+        raise
     finally:
         service.shutdown()
         rclpy.shutdown()

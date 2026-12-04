@@ -12,6 +12,7 @@ import tempfile
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from backend.ros2_runtime import ros_environment
@@ -44,10 +45,17 @@ TOPICS = {
     'gesture_image': '/hand_gesture/image',
 }
 
+CAMERA_PROFILES = {
+    'rgb_depth': (15, True),
+    'rgb_depth_30': (30, True),
+    'hand_rgb': (30, False),
+}
+
 
 class Ros2CameraService:
     def __init__(self):
         self._lock = threading.RLock()
+        self._launcher = ThreadPoolExecutor(max_workers=1, thread_name_prefix='ros2-launcher')
         self._processes = {}
         self._logs = deque(maxlen=40)
         self._directory = None
@@ -103,7 +111,7 @@ class Ros2CameraService:
                 'external_camera': self._external,
                 'camera_fps': self._fps,
                 'camera_profile': self._profile,
-                'depth_enabled': bool(bridge_fresh and bridge.get('streams', {}).get('aligned_depth', {}).get('publishers', 0)) if self._external else self._profile == 'rgb_depth',
+                'depth_enabled': bool(bridge_fresh and bridge.get('streams', {}).get('aligned_depth', {}).get('publishers', 0)) if self._external else CAMERA_PROFILES[self._profile][1],
                 'gesture_running': self._alive('gesture'),
                 'gesture_configured': Path(self.gesture_python).is_file() and Path(self.gesture_model).is_file(),
                 'domain_id': os.getenv('R1_CAMERA_ROS_DOMAIN_ID', '42'),
@@ -116,9 +124,14 @@ class Ros2CameraService:
             }
 
     def _launch(self, name, command, env):
-        process = subprocess.Popen(command, env=env, cwd=str(Path(__file__).resolve().parents[1]),
-                                   stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                   start_new_session=True, text=True)
+        guarded = [self.python, '-m', 'backend.process_guard', str(os.getpid()), *command]
+        # Linux ties the parent-death signal to the thread that spawns the
+        # child. Keep that thread alive when an HTTP worker is retired.
+        process = self._launcher.submit(
+            subprocess.Popen, guarded, env=env, cwd=str(Path(__file__).resolve().parents[1]),
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            start_new_session=True, text=True,
+        ).result()
         self._processes[name] = process
 
         def output():
@@ -127,12 +140,49 @@ class Ros2CameraService:
             process.stdout.close()
         threading.Thread(target=output, name='ros2-' + name + '-log', daemon=True).start()
 
+    def _driver_command(self, fps, depth, env):
+        prefix = Path(os.getenv('R1_ROS_PREFIX', '/opt/ros/' + env.get('ROS_DISTRO', 'jazzy')))
+        launch_file = prefix / 'share/realsense2_camera/launch/rs_launch.py'
+        launch_text = launch_file.read_text() if launch_file.is_file() else ''
+        legacy = 'rgb_camera.profile' in launch_text and 'rgb_camera.color_profile' not in launch_text
+        # Foxy 4.51 / SDK 2.51 can exhaust its synthetic-frame pool when
+        # aligned depth, both infrared streams and pointcloud run together.
+        # Navigation needs native RGB + aligned metric depth, not these extras.
+        extras = 'false' if legacy else depth
+        command = [self.python, '-c', 'from ros2cli.cli import main; raise SystemExit(main())',
+                   'launch', 'realsense2_camera', 'rs_launch.py', 'camera_name:=camera',
+                   'enable_color:=true', 'enable_depth:=' + depth,
+                   'enable_infra1:=' + extras, 'enable_infra2:=' + extras,
+                   'enable_sync:=' + depth, 'align_depth.enable:=' + depth,
+                   'pointcloud.enable:=' + extras]
+        if legacy:
+            # On Orin Nano the legacy alignment pipeline fell behind at VGA.
+            # Keep RGB-only at VGA, and reduce both streams when alignment runs.
+            color_size = '424x240' if depth == 'true' else '640x480'
+            command += ['rgb_camera.profile:=%sx%d' % (color_size, fps),
+                        'depth_module.profile:=480x270x%d' % fps,
+                        'initial_reset:=true']
+        else:
+            command += ['camera_namespace:=/', 'publish_tf:=true',
+                        'rgb_camera.color_profile:=640x480x%d' % fps,
+                        'depth_module.depth_profile:=640x480x%d' % fps,
+                        'depth_module.infra_profile:=640x480x%d' % fps]
+        # Disable exposure-priority FPS reductions without disabling exposure
+        # control. Node name/namespace differences are handled by /**.
+        config = Path(self._directory.name) / 'camera.yaml'
+        config.write_text('/**:\n  ros__parameters:\n    rgb_camera.auto_exposure_priority: false\n    rgb_camera.power_line_frequency: 1\n')
+        # Foxy 4.51 evaluates this launch argument as a Python expression.
+        command.append('config_file:=' + (repr(str(config)) if legacy else str(config)))
+        if os.getenv('R1_D415_SERIAL'):
+            command.append('serial_no:=_' + os.environ['R1_D415_SERIAL'])
+        return command
+
     def start(self, *, external=False, profile='rgb_depth'):
         with self._lock:
-            if profile not in ('rgb_depth', 'hand_rgb'):
-                raise Ros2CameraError('Choose RGB + Depth (15 FPS) or Hand Control RGB only (30 FPS).')
-            fps = 15 if profile == 'rgb_depth' else 30
-            depth = 'true' if profile == 'rgb_depth' else 'false'
+            if profile not in CAMERA_PROFILES:
+                raise Ros2CameraError('Unknown camera profile.')
+            fps, has_depth = CAMERA_PROFILES[profile]
+            depth = 'true' if has_depth else 'false'
             if self._alive('bridge'):
                 if not (self._external or self._alive('camera')):
                     raise Ros2CameraError('Camera driver exited. Stop ROS2 and restart after inspecting logs.')
@@ -154,21 +204,9 @@ class Ros2CameraService:
                 self._error = None
                 self._logs.clear()
                 if not external:
-                    command = [self.python, '-c', 'from ros2cli.cli import main; raise SystemExit(main())',
-                               'launch', 'realsense2_camera', 'rs_launch.py',
-                               'camera_namespace:=/', 'camera_name:=camera',
-                               'enable_color:=true', 'enable_depth:=' + depth,
-                               'enable_infra1:=' + depth, 'enable_infra2:=' + depth,
-                               'enable_sync:=' + depth, 'align_depth.enable:=' + depth,
-                               'pointcloud.enable:=' + depth, 'publish_tf:=true',
-                               'rgb_camera.color_profile:=640x480x%d' % fps,
-                               'depth_module.depth_profile:=640x480x%d' % fps,
-                               'depth_module.infra_profile:=640x480x%d' % fps]
-                    if os.getenv('R1_D415_SERIAL'):
-                        command.append('serial_no:=_' + os.environ['R1_D415_SERIAL'])
-                    self._launch('camera', command, env)
+                    self._launch('camera', self._driver_command(fps, depth, env), env)
                 self._launch('bridge', [self.python, '-m', 'backend.ros2_worker', 'bridge',
-                                        self._directory.name], env)
+                                        self._directory.name, '--bridge-hz', str(max(20, fps))], env)
             except Exception as exc:
                 self._error = str(exc)
                 self._stop_processes()
@@ -273,7 +311,10 @@ class Ros2CameraService:
     def shutdown(self):
         with self._lock:
             self._users.clear()
-            self.stop()
+            try:
+                self.stop()
+            finally:
+                self._launcher.shutdown()
 
 
 class Ros2Capture:
@@ -281,6 +322,8 @@ class Ros2Capture:
     def __init__(self, service):
         self.service = service
         self.sequence = None
+        self._examined_frame = None
+        self._projection = None
         self.last_source_wall_at = None
         self.started = False
 
@@ -293,17 +336,25 @@ class Ros2Capture:
         deadline = time.monotonic() + 0.5
         while time.monotonic() < deadline:
             try:
-                with np.load(self.service.frame_path(), allow_pickle=False) as data:
-                    sequence = int(data['sequence'])
-                    captured = float(data['captured_at'])
-                    depth_captured = float(data['depth_captured_at'])
-                    if (sequence == self.sequence or not 0 <= time.monotonic() - captured <= 0.4
-                            or (need_depth and not 0 <= time.monotonic() - depth_captured <= 0.4)):
+                with self.service.frame_path().open('rb') as frame:
+                    stat = os.fstat(frame.fileno())
+                    identity = (stat.st_dev, stat.st_ino, stat.st_mtime_ns, need_depth)
+                    if identity == self._examined_frame:
                         time.sleep(0.01)
                         continue
-                    image = data['color'].copy()
-                    depth = data['depth'].copy() if need_depth else None
-                    intrinsics = data['k'].copy() if need_depth else None
+                    with np.load(frame, allow_pickle=False) as data:
+                        sequence = int(data['sequence'])
+                        captured = float(data['captured_at'])
+                        depth_captured = float(data['depth_captured_at'])
+                        self._examined_frame = identity
+                        now = time.monotonic()
+                        if (sequence == self.sequence or not 0 <= now - captured <= 0.4
+                                or (need_depth and not 0 <= now - depth_captured <= 0.4)):
+                            time.sleep(0.01)
+                            continue
+                        image = data['color']
+                        depth = data['depth'] if need_depth else None
+                        intrinsics = data['k'] if need_depth else None
                 self.sequence = sequence
                 self.last_source_wall_at = time.time() - (time.monotonic() - min(captured, depth_captured) if need_depth else time.monotonic() - captured)
                 if not need_depth:
@@ -313,11 +364,19 @@ class Ros2Capture:
                 fx, fy = float(intrinsics[0, 0]), float(intrinsics[1, 1])
                 if not np.isfinite(intrinsics).all() or fx <= 0 or fy <= 0:
                     raise Ros2CameraError('ROS depth CameraInfo has invalid intrinsics.')
-                y, x = np.indices(depth.shape, dtype=np.float32)
+                key = (depth.shape, fx, fy, float(intrinsics[0, 2]), float(intrinsics[1, 2]))
+                if self._projection is None or self._projection[0] != key:
+                    height, width = depth.shape
+                    x = (np.arange(width, dtype=np.float32) - key[3]) / fx
+                    y = ((np.arange(height, dtype=np.float32) - key[4]) / fy)[:, None]
+                    self._projection = (key, x, y)
+                _, x, y = self._projection
                 valid = np.isfinite(depth) & (depth > 0)
-                depth = np.where(valid, depth, 0)
-                points = np.stack(((x - intrinsics[0, 2]) * depth / fx,
-                                   (y - intrinsics[1, 2]) * depth / fy, depth), axis=-1)
+                depth[~valid] = 0
+                points = np.empty(depth.shape + (3,), dtype=depth.dtype)
+                np.multiply(depth, x, out=points[..., 0])
+                np.multiply(depth, y, out=points[..., 1])
+                points[..., 2] = depth
                 return image, valid.astype(np.float32), points
             except FileNotFoundError:
                 time.sleep(0.01)

@@ -1,29 +1,61 @@
-# Daikai Robot Hub: Control the Unitree R1 Robot with Face Recognition
+# Daikai Robot Hub v2
 
-Daikai Robot Hub is a local robot operations and face-recognition application
-built with FastAPI, React, OpenCV YuNet, and OpenCV SFace. It combines:
+Daikai Robot Hub is a local operations interface for the Unitree R1. Its React
+frontend and FastAPI backend provide robot monitoring, speech, live person
+detection and face recognition, and three navigation modes.
 
-- Unitree R1 camera access through Unitree SDK2
-- face enrollment and recognition
-- robot speech playback
-- robot battery monitoring
-- bounded locomotion control
-
-The application uses one camera source:
-
-- **Unitree R1 camera**: the robot camera, read by the backend through
-  Unitree SDK2.
-
-The robot camera shares the same YuNet, SFace, and face database stored in
-`data/`. The main interface also lets you:
-
-- send English speech to the robot speaker
-- view live battery telemetry
-- send safe movement commands
-- enable automatic spoken name greetings when recognition confidence reaches
-  55% or higher
+Console Vision and depth-based navigation default to the shared Intel
+RealSense D415 ROS2 stream. The camera selector also supports the robot's
+RTP stereo cameras. Hand Control uses RealSense RGB from ROS2.
 
 For a fresh installation, follow the [Simple Setup Guide](SETUP.md).
+
+## RealSense and Robot Navigation
+
+Open **System Services → RealSense · ROS2**, choose a profile, and select
+**Start ROS2 camera**. Wait for **RGB live** before starting a camera view or
+navigation mode. Stop active consumers and the camera before changing profiles.
+
+| Camera profile | Streams | Use |
+| --- | --- | --- |
+| **RGB + Depth · 15 FPS** | RGB and aligned depth | Console Vision and all three navigation modes |
+| **RGB + Depth · 30 FPS (USB 3)** | RGB and aligned depth | Same coverage at a higher requested sensor rate |
+| **Hand Control · RGB only · 30 FPS** | RGB | Console Vision and Hand Control |
+
+The FPS in the profile is the requested sensor rate. The rate of fresh
+RGB/depth pairs delivered to the Hub can be lower.
+
+**Robot Navigation** offers one active movement mode at a time.
+
+- **Obstacle avoidance** checks depth in the travel corridor and turns right
+  when the corridor is blocked. **Forward command time** counts seconds spent
+  commanding forward motion, excluding turns and waits. It does not measure
+  footsteps or distance traveled.
+- **Marker following** tracks ArUco `DICT_4X4_50`, ID `0`, and holds the
+  selected follow distance. The camera measures distance from depth, so any
+  printed side length works if the marker is large enough to detect. The robot
+  stops when the marker is lost.
+- **Hand Control** starts recognition and movement with **Hand Control Enable**
+  when the ROS2 RGB stream is live and the robot is in FSM `811`. The first
+  valid detection sets the direction immediately.
+
+| Hand gesture | Action |
+| --- | --- |
+| Open palm | Forward |
+| Index finger down or thumb down | Backward |
+| Index finger up | Turn right |
+| Closed fist or thumb up | Stop |
+
+The default linear speed for Hand Control is `0.4 m/s`.
+Lowering the hand keeps the last direction active while fresh frames report no
+hand. Stale, uncertain or conflicting recognition clears the direction and
+requests a stop. **Stop gesture control** ends the session. Hand Control does
+not perform obstacle avoidance.
+
+See the [ROS2 setup and topic reference](backend/ROS2.md) for camera and
+MediaPipe configuration, including Foxy on Jetson Orin Nano with JetPack 5 and
+Jazzy on the PC. The [Technology Stack](TECHNOLOGY_STACK.md) describes the
+camera, inference, and control processes.
 
 ## Main structure
 
@@ -39,12 +71,10 @@ The editable R1 controller and firmware/policy handover instructions are in
 [`controllers/unitree_r1/README.md`](controllers/unitree_r1/README.md).
 
 Details for each backend Python file are in [`backend/README.md`](backend/README.md).
-Instructions for LAN access through Apache2 are in
-[`APACHE2_LAN_SETUP_vi.md`](APACHE2_LAN_SETUP_vi.md).
 
 ## YOLO-World stereo deployment
 
-The Object Distance page uses three files from the stereo reference folder:
+The robot stereo camera path uses three files from the stereo reference folder:
 
 | File                          | Purpose                                            | Current location                                                                              |
 | ----------------------------- | -------------------------------------------------- | --------------------------------------------------------------------------------------------- |
@@ -154,11 +184,13 @@ cd /path/to/r1_robot_development
 export R1_STEREO_SOURCE_DIR="$HOME/r1_yolo_world_stereo"
 export R1_STEREO_CALIBRATION="$R1_STEREO_SOURCE_DIR/r1_stereo_calibration.npz"
 
-python3 backend ROBOT_INTERFACE --host 0.0.0.0 --port 8000
+export R1_YOLO_WORLD_MODEL="$PWD/backend/models/yolov8s-worldv2.pt"
+
+python3 -m backend ROBOT_INTERFACE --host 0.0.0.0 --port 8010
 ```
 
-The backend automatically loads `backend/models/yolov8s-worldv2.pt`. Set
-`R1_YOLO_WORLD_MODEL` only when storing that file somewhere else.
+Set `R1_YOLO_WORLD_MODEL` to the actual model file. When the variable is
+unset, the backend looks for `yolov8s-worldv2.pt` in `R1_STEREO_SOURCE_DIR`.
 
 In another terminal:
 
@@ -167,9 +199,10 @@ cd /path/to/r1_robot_development/frontend
 npm run dev
 ```
 
-Open `http://localhost:5173`, enable the robot's stereo push service from the
-System Services page, open Object Distance, and select **Start detection**.
-Both UDP streams on ports 5002 and 5003 must reach the new PC.
+Open `http://localhost:5173` and enable the robot's stereo push service in
+**System Services**. In **Console → Vision**, select **Robot stereo cameras**
+and **Start live view**. Both UDP streams on ports 5002 and 5003 must reach
+the new PC.
 
 The model-loading and custom-class API used here follows the official
 [Ultralytics YOLO-World documentation](https://docs.ultralytics.com/models/yolo-world/).
@@ -289,15 +322,14 @@ status, feedback, layout, and responsive rules form the reusable core.
 ## Architecture
 
 ```text
-Unitree R1 camera  -> Unitree SDK2 -> RobotCamera ------+
-                                                        +-> FastAPI -> YuNet -> SFace
-Unitree R1 battery -> DDS topic -> RobotBattery -------+
-Unitree R1 motion  -> RobotControl API ----------------+
-Unitree R1 speaker -> RobotSpeech API -----------------+
+RealSense D415 -> ROS2 driver -> camera bridge -> FastAPI -> Console and depth navigation
+                              -> MediaPipe worker -> gesture results -> shared motion controller
+R1 stereo cameras -> RTP/H.264 -> GStreamer/OpenCV -> FastAPI
+React frontend <-> FastAPI <-> Unitree SDK2/DDS -> robot telemetry, movement and audio
 ```
 
-The robot camera, battery, motion, and speaker integrations are handled by the
-backend because the browser does not connect to Unitree DDS directly.
+The browser uses HTTP and WebSockets. The backend owns the robot interfaces,
+and separate subprocesses run the ROS2 camera and gesture pipeline.
 
 ## Requirements
 
@@ -420,8 +452,8 @@ cd frontend
 npm run dev
 ```
 
-Open `http://localhost:5173`, choose **Unitree R1 camera**, then click
-**Start camera**.
+Open `http://localhost:5173`. To use RealSense, start the camera in **System
+Services**, then open **Console → Vision** and select **Start live view**.
 
 ## Install Unitree SDK2 Python
 
@@ -593,9 +625,8 @@ Check that the SDK was installed successfully:
 python -c "from unitree_sdk2py.go2.video.video_client import VideoClient; print('Unitree SDK2 Python OK')"
 ```
 
-To run the robot camera, the Daikai Robot Hub backend and Unitree SDK2 must live in the
-same Python environment. While the Unitree `.venv` is still active, install the
-Daikai Robot Hub dependencies as well:
+For robot telemetry, movement, and audio, install the backend dependencies
+in the same environment as Unitree SDK2:
 
 ```bash
 cd /home/r1-edu/Documents/Facial-Reconigtion
@@ -605,7 +636,7 @@ python -m pip install -r requirements.txt
 Every time you open a new terminal, activate `.venv` again and export the
 Cyclone DDS environment variables before starting the app.
 
-## Run with the Unitree R1 camera
+## Run with the robot stereo cameras
 
 Find the network interface connected to the robot:
 
@@ -627,28 +658,16 @@ export UNITREE_NETWORK_INTERFACE=enx00051b901cbf
 python backend/app.py
 ```
 
-Replace `enxa0cec86d95d6` with the interface name found from `ip link`. Do not
-run multiple Uvicorn workers in robot mode because Unitree DDS and the camera
-client are shared resources inside one process.
+Replace `enx00051b901cbf` with the interface shown by `ip link`. Use one
+Uvicorn worker in robot mode because the Unitree DDS clients and camera
+services are shared resources inside one process.
 
-Check the camera:
+In **Console → Vision**, select **Robot stereo cameras**, then select
+**Start live view**. Check the stereo service status:
 
 ```bash
-curl -s http://127.0.0.1:8000/api/robot/status | python3 -m json.tool
+curl -s http://127.0.0.1:8010/api/robot/stereo/status | python3 -m json.tool
 ```
-
-A successful connection looks like:
-
-```json
-{
-  "state": "connected",
-  "connected": true,
-  "frame_sequence": 100,
-  "error": null
-}
-```
-
-Then choose **Unitree R1 camera** in the UI and click **Start camera**.
 
 ## Robot API
 
@@ -656,11 +675,13 @@ The backend provides these endpoints:
 
 | Endpoint                                     | Purpose                                       |
 | -------------------------------------------- | --------------------------------------------- |
-| `GET /api/robot/status`                    | View robot camera configuration and state     |
-| `POST /api/robot/connect`                  | Start the shared Unitree camera client        |
-| `GET /api/robot/snapshot`                  | Get the newest robot JPEG                     |
-| `GET /api/robot/stream`                    | View the live MJPEG stream                    |
-| `POST /api/robot/recognize?threshold=0.45` | Recognize faces in the newest frame           |
+| `GET /api/robot/ros2/status`               | View the ROS2 camera, frame freshness and worker status |
+| `POST /api/robot/ros2/start`                | Start the camera or connect to an existing ROS2 publisher |
+| `POST /api/robot/ros2/stop`                 | Stop the ROS2 camera service |
+| `GET /api/robot/stereo/status`             | View the selected camera and vision processing status |
+| `GET /api/robot/stereo/stream/{view}`      | View live MJPEG for the selected vision or depth view |
+| `GET /api/robot/auto-walk/status`          | View obstacle avoidance or marker following status |
+| `POST /api/robot/hand-control/enable`      | Enable recognition and gesture-controlled motion |
 | `GET /api/robot/battery`                   | View the latest battery telemetry             |
 | `GET /api/robot/control/status`            | View locomotion control status                |
 | `GET /api/robot/mode`                      | Query the current robot FSM mode              |
@@ -675,29 +696,18 @@ modes, see [`backend/README.md`](backend/README.md).
 
 ## Face enrollment
 
-1. Open the **Enroll** screen.
-2. Enter the person's name.
-3. Use the Unitree R1 camera to capture samples.
-4. Capture 10-20 clear images with slight pose and expression changes.
-5. Click **Create face profile**.
-
-Images and vectors are stored in:
-
-```text
-data/faces/<name>/
-data/embeddings.npz
-data/metadata.json
-```
+1. Open **Console → Vision → Register face**.
+2. Enter the person's name and choose up to 10 well-lit photos with one face
+   visible in each.
+3. Select **Register face**. Vision reloads the local face database
+   (`data/embeddings.npz` by default) automatically.
 
 ## Recognition
 
-1. Open the **Recognize** screen.
-2. Use the Unitree R1 camera.
-3. Click **Start camera**.
-4. Click **Start recognition**.
-
-The default threshold is `0.45`. Raise it to reduce false positives, or lower
-it if the system struggles to recognize already enrolled people.
+Start the selected camera and select **Start live view** in **Console →
+Vision**. Live processing detects people and matches faces against the enrolled
+embeddings. The default face similarity threshold is `0.363`, configurable
+with `VISION_FACE_THRESHOLD`.
 
 ## Khởi động với Wi-Fi `wlp2s0` và robot Ethernet `eth10`
 
@@ -801,7 +811,15 @@ If needed, open CORS on the backend:
 export FR_CORS_ORIGINS=http://FRONTEND_IP:5173
 ```
 
-### The robot camera does not start
+### RealSense stays on Waiting for camera
+
+In **System Services**, check the ROS log and confirm a single RealSense driver
+owns the USB device. To inspect topics, source the host's ROS2 setup and use
+the Hub's domain and discovery settings. The defaults are `ROS_DOMAIN_ID=42`
+and `ROS_LOCALHOST_ONLY=1`. Use `ros2 topic hz /camera/color/image_raw` to
+check whether RGB frames are actually arriving.
+
+### The robot stereo cameras do not start
 
 Check that:
 
@@ -809,4 +827,4 @@ Check that:
 - the backend is running in the Python environment that contains
   `unitree_sdk2py`;
 - the robot is reachable on the selected interface;
-- `GET /api/robot/status` reports a configured or connected state.
+- `GET /api/robot/stereo/status` shows the selected camera and processing state.
