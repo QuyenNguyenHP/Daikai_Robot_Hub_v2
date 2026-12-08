@@ -3,7 +3,7 @@ import math
 import time
 import unittest
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from backend.robot_imu import RobotIMUService
 from backend.robot_stereo_detection import RobotStereoDetectionService, RobotStereoError
@@ -43,6 +43,21 @@ class ConsoleTests(unittest.TestCase):
         message.imu_state.rpy[0] = float('nan')
         service._handle_message(message)
         self.assertEqual(service.status()['message_count'], 1)
+
+    def test_arm_angles_are_measured_and_expire_independently(self):
+        service = RobotIMUService(network_interface="eth-test")
+        message = SimpleNamespace(
+            imu_state=SimpleNamespace(
+                rpy=[float('nan'), 0, 0], gyroscope=[0, 0, 0],
+                accelerometer=[0, 0, 0], quaternion=[1, 0, 0, 0], temperature=28,
+            ),
+            motor_state=[SimpleNamespace(q=i / 10) for i in range(30)],
+        )
+        with patch('backend.robot_imu.time.monotonic', return_value=10):
+            service._handle_message(message)
+            self.assertEqual(service.status()['arm_joints_rad']['22'], 2.2)
+        with patch('backend.robot_imu.time.monotonic', return_value=12):
+            self.assertIsNone(service.status()['arm_joints_rad'])
 
     def test_vision_rejects_object_prompts(self):
         service = RobotStereoDetectionService()

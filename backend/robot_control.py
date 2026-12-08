@@ -108,6 +108,11 @@ class RobotControlService:
         self._accept_velocity_code_127 = os.getenv(
             "UNITREE_ACCEPT_VELOCITY_CODE_127", "true"
         ).strip().lower() not in {"0", "false", "no", "off"}
+        self._manual_active = False
+        self._manual_target = {}
+        self._manual_hold = {}
+        self._manual_speed_deg_s = None
+        self._manual_deadline = 0.0
         self._polishing_stop = threading.Event()
         self._polishing_thread: _typing38.Union[threading.Thread, None] = None
         self._polishing_arm: _typing38.Union[str, None] = None
@@ -139,6 +144,10 @@ class RobotControlService:
                 "accept_velocity_code_127": self._accept_velocity_code_127,
                 "polishing_active": bool(
                     self._polishing_thread and self._polishing_thread.is_alive()
+                ),
+                "manual_arm_active": self._manual_active,
+                "manual_arm_targets_rad": (
+                    {**self._manual_hold, **self._manual_target} if self._manual_active else {}
                 ),
                 "polishing_arm": self._polishing_arm,
                 "polishing_speed_deg_s": self._polishing_speed_deg_s,
@@ -390,6 +399,91 @@ class RobotControlService:
             self._last_code = code
             self._error = error
 
+    def _manual_arm_heartbeat(self):
+        # Use the background FSM reader without taking the movement lock.
+        with self._state_lock:
+            session = self._polishing_thread
+            active = self._manual_active and not self._polishing_stop.is_set()
+        if active and self._mode_poll_lock.acquire(blocking=False):
+            try:
+                fsm_id = self._mode_fsm_id()
+            finally:
+                self._mode_poll_lock.release()
+            with self._state_lock:
+                if session is self._polishing_thread and self._manual_active:
+                    if fsm_id not in LOCOMOTION_FSM_IDS:
+                        self._polishing_stop.set()
+                    elif not self._polishing_stop.is_set() and time.monotonic() < self._manual_deadline:
+                        self._manual_deadline = time.monotonic() + 6.0
+        return self.status()
+
+    def manual_arm(self, action, values=None, speed_deg_s=None):
+        if action == "heartbeat":
+            return self._manual_arm_heartbeat()
+        from backend.robot_manual_arm import DEFAULT_SPEED, MAX_SPEED, MIN_SPEED, run_manual, validate_pose
+        if not self._lock.acquire(blocking=False):
+            raise RobotControlBusyError("Another robot command is running.")
+        try:
+            if action == "stop":
+                if self._manual_active:
+                    self._stop_polishing()
+                return self.status()
+            if speed_deg_s is not None and not MIN_SPEED <= speed_deg_s <= MAX_SPEED:
+                raise RobotControlStateError(f"Arm speed must be between {MIN_SPEED:g} and {MAX_SPEED:g} °/s.")
+            if action == "speed" and speed_deg_s is None:
+                raise RobotControlStateError("Select an arm speed.")
+            if action == "speed" and not self._manual_active:
+                return self.status()
+            try:
+                pose = validate_pose(values or {}) if action == "apply" else {}
+            except (ValueError, TypeError) as exc:
+                raise RobotControlStateError(str(exc)) from exc
+            self._require_arm_ready()
+            if self._polishing_thread and self._polishing_thread.is_alive() and not self._manual_active:
+                raise RobotControlBusyError("Stop polishing first.")
+            self._client_instance()
+            fsm_id = self._fsm_id()
+            self._set_fsm_state(fsm_id)
+            if fsm_id not in LOCOMOTION_FSM_IDS:
+                if self._manual_active:
+                    self._polishing_stop.set()
+                raise RobotControlStateError(f"Manual arms require FSM 811 or 816. Current FSM is {fsm_id}.")
+            with self._state_lock:
+                start_session = not self._manual_active
+                if action == "speed" and start_session:
+                    raise RobotControlBusyError("Arm control has ended.")
+                # Slider updates are patches. Never assign Home to joints the
+                # operator has not selected; the worker retains their measured
+                # startup positions and previously accepted targets.
+                if self._manual_active:
+                    if self._polishing_stop.is_set() or time.monotonic() >= self._manual_deadline:
+                        raise RobotControlBusyError("Arm control is releasing. Wait for the session to end.")
+                    self._manual_target.update(pose)
+                else:
+                    self._manual_hold = {}
+                    self._manual_target = dict(pose)
+                if speed_deg_s is not None:
+                    self._manual_speed_deg_s = speed_deg_s
+                elif not self._manual_active:
+                    self._manual_speed_deg_s = DEFAULT_SPEED
+                self._manual_deadline = time.monotonic() + 6.0
+            if start_session:
+                self._polishing_stop.clear()
+                self._manual_active = True
+                def worker():
+                    try:
+                        run_manual(self)
+                    except Exception as exc:
+                        self._set_result("manual_arm", error=str(exc))
+                    finally:
+                        with self._state_lock:
+                            self._manual_active = False
+                self._polishing_thread = threading.Thread(target=worker, name="manual-arm", daemon=True)
+                self._polishing_thread.start()
+            return self.status()
+        finally:
+            self._lock.release()
+
     def _polishing_worker(
         self, client, arm: str, speed_deg_s: float, hold_seconds: float
     ) -> None:
@@ -614,6 +708,8 @@ class RobotControlService:
             raise RobotControlBusyError("Another robot control command is running.")
 
         try:
+            if self._polishing_thread and self._polishing_thread.is_alive():
+                raise RobotControlBusyError("Release arm control first.")
             self._require_arm_ready()
             client = self._client_instance()
             self._require_locomotion(client)
@@ -679,6 +775,8 @@ class RobotControlService:
         try:
             self._require_arm_ready()
             client = self._client_instance()
+            if self._polishing_thread and self._polishing_thread.is_alive():
+                raise RobotControlBusyError("Release arm control first.")
             check_mode()
             last_fsm_check = time.monotonic()
             # Start with one normal ramp increment rather than a near-zero

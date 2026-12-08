@@ -30,6 +30,8 @@ from backend.face_enrollment import (
 from backend.robot_development import DevelopmentService
 
 from backend.robot_battery import RobotBatteryService
+from backend.gripper_camera import router as gripper_camera_router
+from backend.robot_gripper import MAX_OPENING_PERCENT
 from backend.robot_imu import RobotIMUService
 from backend.robot_control import (
     RobotControlBusyError,
@@ -125,6 +127,7 @@ app = FastAPI(
     description="Robot control and monitoring API for the React web application.",
     lifespan=lifespan,
 )
+app.include_router(gripper_camera_router)
 
 origins = [
     value.strip()
@@ -495,6 +498,52 @@ def get_arm_actions(request: Request) -> _typing38.Dict[str, object]:
     except RobotControlBusyError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except RobotControlError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+
+class ManualArmRequest(BaseModel):
+    action: Literal["apply", "heartbeat", "stop", "speed"]
+    joints: _typing38.Dict[str, float] = Field(default_factory=dict)
+    speed_deg_s: _typing38.Optional[float] = None
+
+
+@app.get("/api/robot/manual-arm/settings")
+def manual_arm_settings():
+    from backend.robot_manual_arm import DEFAULT_SPEED, JOINT_LIMITS, MAX_SPEED, MIN_SPEED
+
+    return {"joint_limits_rad": JOINT_LIMITS, "min_speed_deg_s": MIN_SPEED,
+            "max_speed_deg_s": MAX_SPEED, "default_speed_deg_s": DEFAULT_SPEED}
+
+
+@app.post("/api/robot/manual-arm")
+def manual_arm(request: Request, payload: ManualArmRequest):
+    try:
+        if payload.action == "heartbeat":
+            return robot_control(request).manual_arm("heartbeat")
+        with motion_start_lock(request):
+            if payload.action in {"apply", "speed"}:
+                if (gesture_running(request)
+                    or robot_teleoperation(request).status().get("running")
+                    or request.app.state.robot_auto_walk.status().get("running")):
+                    raise RobotControlBusyError("Stop other motion controllers first.")
+            return robot_control(request).manual_arm(payload.action, payload.joints, payload.speed_deg_s)
+    except (RobotControlBusyError, RobotControlStateError) as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
+    except RobotControlError as error:
+        raise HTTPException(status_code=503, detail=str(error)) from error
+
+
+class GripperRequest(BaseModel):
+    action: Literal["open", "close", "status", "set"]
+    opening_percent: float = Field(default=MAX_OPENING_PERCENT, ge=0, le=MAX_OPENING_PERCENT, allow_inf_nan=False)
+
+
+@app.post("/api/robot/gripper")
+def gripper_command(payload: GripperRequest):
+    try:
+        from backend.robot_gripper import command
+        return command(payload.action, payload.opening_percent)
+    except Exception as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
 
 

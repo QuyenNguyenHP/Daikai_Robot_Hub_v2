@@ -10,11 +10,12 @@ import time
 from dataclasses import dataclass
 from typing import Literal
 
-from unitree_sdk2py.core.channel import ChannelPublisher, ChannelSubscriber
+from unitree_sdk2py.core.channel import ChannelPublisher
 from unitree_sdk2py.idl.default import unitree_hg_msg_dds__LowCmd_
 from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowCmd_, LowState_
 from unitree_sdk2py.r1.loco.r1_loco_api import ROBOT_API_ID_LOCO_GET_FSM_ID
 from unitree_sdk2py.utils.crc import CRC
+from backend.telemetry_subscriber import LatestTelemetrySubscriber
 
 
 LOCOMOTION_FSM_ID = 811
@@ -113,7 +114,7 @@ class PolishingController:
         self.weight = 0.0
         self.command = unitree_hg_msg_dds__LowCmd_()
         self.publisher = ChannelPublisher("rt/arm_sdk", LowCmd_)
-        self.subscriber = ChannelSubscriber("rt/lowstate", LowState_)
+        self.subscriber = LatestTelemetrySubscriber("rt/lowstate", LowState_, interval=0.05)
         self.crc = CRC()
 
     def initialize(self) -> None:

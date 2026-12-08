@@ -7,6 +7,8 @@ from backend.robot_battery import RobotBatteryService
 
 
 IMU_READ_HZ = 20
+ARM_JOINT_IDS = (*range(15, 20), *range(22, 27))
+ARM_SAMPLE_MAX_AGE = 1.0
 
 
 class RobotIMUService(RobotBatteryService):
@@ -14,6 +16,7 @@ class RobotIMUService(RobotBatteryService):
 
     def __init__(self, network_interface=None, topic=None):
         super().__init__(network_interface, topic or os.getenv("UNITREE_IMU_TOPIC", "rt/lowstate"))
+        self._arm_sample = None
 
     def _message_type(self):
         from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_
@@ -24,6 +27,12 @@ class RobotIMUService(RobotBatteryService):
         return LatestTelemetrySubscriber(self.topic, message_type, interval=1.0 / IMU_READ_HZ)
 
     def _handle_message(self, message):
+        motors = getattr(message, "motor_state", ())
+        if len(motors) > ARM_JOINT_IDS[-1]:
+            angles = {str(index): float(motors[index].q) for index in ARM_JOINT_IDS}
+            if all(math.isfinite(angle) for angle in angles.values()):
+                with self._lock:
+                    self._arm_sample = (time.monotonic(), angles)
         imu = message.imu_state
         reading = {
             "rpy_deg": [math.degrees(float(v)) for v in imu.rpy],
@@ -46,4 +55,10 @@ class RobotIMUService(RobotBatteryService):
     def status(self):
         result = super().status()
         result["imu"] = result.pop("battery")
+        with self._lock:
+            sample = self._arm_sample
+            result["arm_joints_rad"] = (
+                dict(sample[1]) if sample and not self._stop_event.is_set()
+                and time.monotonic() - sample[0] < ARM_SAMPLE_MAX_AGE else None
+            )
         return result

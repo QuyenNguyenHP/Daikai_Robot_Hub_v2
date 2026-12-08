@@ -16,11 +16,11 @@ Open **System Services → RealSense · ROS2**, choose a profile, and select
 **Start ROS2 camera**. Wait for **RGB live** before starting a camera view or
 navigation mode. Stop active consumers and the camera before changing profiles.
 
-| Camera profile | Streams | Use |
-| --- | --- | --- |
-| **RGB + Depth · 15 FPS** | RGB and aligned depth | Console Vision and all three navigation modes |
-| **RGB + Depth · 30 FPS (USB 3)** | RGB and aligned depth | Same coverage at a higher requested sensor rate |
-| **Hand Control · RGB only · 30 FPS** | RGB | Console Vision and Hand Control |
+| Camera profile                               | Streams               | Use                                             |
+| -------------------------------------------- | --------------------- | ----------------------------------------------- |
+| **RGB + Depth · 15 FPS**              | RGB and aligned depth | Console Vision and all three navigation modes   |
+| **RGB + Depth · 30 FPS (USB 3)**      | RGB and aligned depth | Same coverage at a higher requested sensor rate |
+| **Hand Control · RGB only · 30 FPS** | RGB                   | Console Vision and Hand Control                 |
 
 The FPS in the profile is the requested sensor rate. The rate of fresh
 RGB/depth pairs delivered to the Hub can be lower.
@@ -39,12 +39,12 @@ RGB/depth pairs delivered to the Hub can be lower.
   when the ROS2 RGB stream is live and the robot is in FSM `811`. The first
   valid detection sets the direction immediately.
 
-| Hand gesture | Action |
-| --- | --- |
-| Open palm | Forward |
-| Index finger down or thumb down | Backward |
-| Index finger up | Turn right |
-| Closed fist or thumb up | Stop |
+| Hand gesture                    | Action     |
+| ------------------------------- | ---------- |
+| Open palm                       | Forward    |
+| Index finger down or thumb down | Backward   |
+| Index finger up                 | Turn right |
+| Closed fist or thumb up         | Stop       |
 
 The default linear speed for Hand Control is `0.4 m/s`.
 Lowering the hand keeps the last direction active while fresh frames report no
@@ -575,7 +575,7 @@ cd ~/unitree_sdk2_python
 
 ### 4. Create and activate the Python 3.10 virtual environment
 
-Create `.venv` directly inside the Unitree SDK2 Python project:
+Create `.venv` directly insidecd the Unitree SDK2 Python project:
 
 ```bash
 python3.10 -m venv .venv
@@ -673,21 +673,21 @@ curl -s http://127.0.0.1:8010/api/robot/stereo/status | python3 -m json.tool
 
 The backend provides these endpoints:
 
-| Endpoint                                     | Purpose                                       |
-| -------------------------------------------- | --------------------------------------------- |
-| `GET /api/robot/ros2/status`               | View the ROS2 camera, frame freshness and worker status |
-| `POST /api/robot/ros2/start`                | Start the camera or connect to an existing ROS2 publisher |
-| `POST /api/robot/ros2/stop`                 | Stop the ROS2 camera service |
-| `GET /api/robot/stereo/status`             | View the selected camera and vision processing status |
-| `GET /api/robot/stereo/stream/{view}`      | View live MJPEG for the selected vision or depth view |
-| `GET /api/robot/auto-walk/status`          | View obstacle avoidance or marker following status |
-| `POST /api/robot/hand-control/enable`      | Enable recognition and gesture-controlled motion |
-| `GET /api/robot/battery`                   | View the latest battery telemetry             |
-| `GET /api/robot/control/status`            | View locomotion control status                |
-| `GET /api/robot/mode`                      | Query the current robot FSM mode              |
-| `POST /api/robot/control`                  | Send a bounded locomotion command             |
-| `GET /api/robot/speech/status`             | Check speech tool availability and busy state |
-| `POST /api/robot/speak`                    | Send English speech to the robot speaker      |
+| Endpoint                                | Purpose                                                   |
+| --------------------------------------- | --------------------------------------------------------- |
+| `GET /api/robot/ros2/status`          | View the ROS2 camera, frame freshness and worker status   |
+| `POST /api/robot/ros2/start`          | Start the camera or connect to an existing ROS2 publisher |
+| `POST /api/robot/ros2/stop`           | Stop the ROS2 camera service                              |
+| `GET /api/robot/stereo/status`        | View the selected camera and vision processing status     |
+| `GET /api/robot/stereo/stream/{view}` | View live MJPEG for the selected vision or depth view     |
+| `GET /api/robot/auto-walk/status`     | View obstacle avoidance or marker following status        |
+| `POST /api/robot/hand-control/enable` | Enable recognition and gesture-controlled motion          |
+| `GET /api/robot/battery`              | View the latest battery telemetry                         |
+| `GET /api/robot/control/status`       | View locomotion control status                            |
+| `GET /api/robot/mode`                 | Query the current robot FSM mode                          |
+| `POST /api/robot/control`             | Send a bounded locomotion command                         |
+| `GET /api/robot/speech/status`        | Check speech tool availability and busy state             |
+| `POST /api/robot/speak`               | Send English speech to the robot speaker                  |
 
 The HTTP API can also be used by external clients if needed.
 
