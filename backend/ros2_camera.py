@@ -141,7 +141,8 @@ class Ros2CameraService:
         threading.Thread(target=output, name='ros2-' + name + '-log', daemon=True).start()
 
     def _driver_command(self, fps, depth, env):
-        prefix = Path(os.environ['R1_ROS_PREFIX']) if os.getenv('R1_ROS_PREFIX') else ros_prefix(env)
+        # env comes from ros_environment(), whose hooks set ROS_DISTRO for the detected prefix.
+        prefix = Path(os.getenv('R1_ROS_PREFIX', '/opt/ros/' + env.get('ROS_DISTRO', 'jazzy')))
         launch_file = prefix / 'share/realsense2_camera/launch/rs_launch.py'
         launch_text = launch_file.read_text() if launch_file.is_file() else ''
         legacy = 'rgb_camera.profile' in launch_text and 'rgb_camera.color_profile' not in launch_text
