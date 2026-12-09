@@ -5,8 +5,7 @@ Launched by backend/robot_teleoperation.py (cwd: xr_teleop/teleop). Fixed setup:
     (D415 head camera + gripper camera side by side, from the teleimager server);
   * locomotion mode: the robot keeps the Unitree balance controller.
     WALK: left stick moves, right stick turns. X toggles MANIPULATION (robot
-    stops, arms follow the controllers through rt/arm_sdk). Back in WALK the
-    arms keep the last MANIPULATION pose. A quits.
+    stops, arms follow the controllers through rt/arm_sdk). A quits.
     Both sticks pressed for 1 s: Damp (robot goes limp; only when supported);
   * start/stop come from the backend over IPC (CMD_START / CMD_STOP).
 """
@@ -176,9 +175,9 @@ if __name__ == '__main__':
                     arm_ctrl.enter_manipulation()
                     mode = "manip"
                 else:
-                    arm_ctrl.enter_locomotion(hold_arms=True)
+                    arm_ctrl.enter_locomotion()
                     mode = "walk"
-                logger_mp.info(f"========== MODE: {'MANIPULATION (arms follow controllers, robot stopped)' if mode == 'manip' else 'WALK (sticks drive the robot, arms hold their pose)'} ==========")
+                logger_mp.info(f"========== MODE: {'MANIPULATION (arms follow controllers, robot stopped)' if mode == 'manip' else 'WALK (sticks drive the robot)'} ==========")
             x_prev = x_pressed
             # both thumbsticks pressed for 1 s: Damp (robot goes limp, only when it is supported!)
             if tele_data.left_ctrl_thumbstick and tele_data.right_ctrl_thumbstick:
