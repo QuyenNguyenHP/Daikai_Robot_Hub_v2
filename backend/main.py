@@ -541,7 +541,10 @@ class GripperRequest(BaseModel):
 
 
 @app.post("/api/robot/gripper")
-def gripper_command(payload: GripperRequest):
+def gripper_command(request: Request, payload: GripperRequest):
+    # Teleoperation owns the same serial bus; a second writer corrupts its packets.
+    if robot_teleoperation(request).status().get("running"):
+        raise HTTPException(status_code=409, detail="Stop teleoperation before using the gripper panel.")
     try:
         from backend.robot_gripper import command
         return command(payload.action, payload.opening_percent)

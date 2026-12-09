@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Kiểm tra trạng thái & điều khiển gripper dùng servo Feetech ST3215
-qua Bus Servo Adapter (Waveshare/Seeed, chip CH343 -> /dev/ttyACM0).
+qua Bus Servo Adapter (Waveshare/Seeed, chip CH343: /dev/ttyCH343USB0 với driver
+WCH trên Jetson, /dev/ttyACM0 với cdc_acm trên PC; biến GRIPPER_PORT ghi đè).
 
 Chỉ cần pyserial. Ví dụ:
   python3 gripper.py scan                 # tìm servo trên bus
@@ -12,13 +13,23 @@ Chỉ cần pyserial. Ví dụ:
   python3 gripper.py                      # chế độ tương tác
 Chỉnh OPEN_POS / CLOSE_POS bên dưới theo cơ khí gripper của bạn.
 """
-import argparse, sys, time
 import logging
+import os
+import threading
+import time
 
 _LOG = logging.getLogger(__name__)
 
 # ---- Cấu hình ----
-PORT, BAUD, SERVO_ID = "/dev/ttyACM0", 1_000_000, 6
+BAUD, SERVO_ID = 1_000_000, 6
+PORTS = ("/dev/ttyCH343USB0", "/dev/ttyACM0")   # Jetson CH343 vendor driver, PC cdc_acm
+
+
+def default_port():
+    """GRIPPER_PORT, else the first adapter port that exists."""
+    if os.getenv("GRIPPER_PORT"):
+        return os.environ["GRIPPER_PORT"]
+    return next((p for p in PORTS if os.path.exists(p)), PORTS[-1])
 OPEN_POS, CLOSE_POS = 1640, 690     # Original calibration for the displayed 0–100% scale.
 MAX_OPENING_PERCENT = 50.0
 SPEED, ACC = 1500, 50                # bước/s, gia tốc
@@ -161,8 +172,6 @@ def goto(bus, sid, pos, wait=True, guard=False):
 
 
 # Serialize complete transactions, including overload monitoring.
-import threading
-import os
 _LOCK = threading.Lock()
 
 def opening_position(percent):
@@ -181,7 +190,7 @@ def command(action, opening_percent=MAX_OPENING_PERCENT):
         raise RuntimeError("Gripper is busy")
     bus = None
     try:
-        bus = STS(os.getenv("GRIPPER_PORT", PORT), BAUD)
+        bus = STS(default_port(), BAUD)
         if action == "status":
             return status(bus, SERVO_ID)
         # Protect closing, including partial targets; allow opening to release a load.

@@ -114,3 +114,18 @@ class GripperResponseTests(unittest.TestCase):
             gripper.command('close')
             move.assert_not_called()
             factory.return_value.write.assert_called_once_with(6, gripper.R_GOAL, [176, 4])
+
+
+class GripperPortTests(unittest.TestCase):
+    def test_default_port_prefers_env_then_existing_adapter(self):
+        import os
+        from unittest.mock import patch
+        from backend import robot_gripper
+        with patch.dict(os.environ, {"GRIPPER_PORT": "/dev/custom"}):
+            self.assertEqual(robot_gripper.default_port(), "/dev/custom")
+        env = {k: v for k, v in os.environ.items() if k != "GRIPPER_PORT"}
+        with patch.dict(os.environ, env, clear=True):
+            with patch("os.path.exists", lambda p: p == "/dev/ttyCH343USB0"):   # Jetson
+                self.assertEqual(robot_gripper.default_port(), "/dev/ttyCH343USB0")
+            with patch("os.path.exists", lambda p: p == "/dev/ttyACM0"):        # PC
+                self.assertEqual(robot_gripper.default_port(), "/dev/ttyACM0")
