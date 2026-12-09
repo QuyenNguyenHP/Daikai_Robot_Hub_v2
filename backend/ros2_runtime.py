@@ -3,6 +3,24 @@ import os
 from pathlib import Path
 
 
+ROS2_DISTROS = ('jazzy', 'humble', 'foxy')
+
+
+def ros_prefix(env=None):
+    """ROS2 install prefix: R1_ROS_PREFIX, else /opt/ros/$ROS_DISTRO, else the
+    first installed ROS2 distro (Jetson Orin: foxy; ROS1 noetic is skipped)."""
+    env = os.environ if env is None else env
+    if env.get('R1_ROS_PREFIX'):
+        return Path(env['R1_ROS_PREFIX'])
+    if env.get('ROS_DISTRO'):
+        return Path('/opt/ros/' + env['ROS_DISTRO'])
+    for distro in ROS2_DISTROS:
+        candidate = Path('/opt/ros/' + distro)
+        if (candidate / 'share/rclpy').is_dir():
+            return candidate
+    return Path('/opt/ros/' + ROS2_DISTROS[0])
+
+
 def ros_environment():
     env = os.environ.copy()
     localhost_only = env.get('ROS_LOCALHOST_ONLY', '1')
@@ -16,7 +34,7 @@ def ros_environment():
         env['RMW_IMPLEMENTATION'] = env['R1_ROS_RMW_IMPLEMENTATION']
     if env.get('R1_ROS_CYCLONEDDS_URI'):
         env['CYCLONEDDS_URI'] = env['R1_ROS_CYCLONEDDS_URI']
-    prefix = Path(env.get('R1_ROS_PREFIX', '/opt/ros/' + env.get('ROS_DISTRO', 'jazzy')))
+    prefix = ros_prefix(env)
     if not (prefix / 'share').is_dir():
         raise RuntimeError('ROS2 not found at %s. Set R1_ROS_PREFIX.' % prefix)
     visited = set()

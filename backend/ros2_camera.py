@@ -15,7 +15,7 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from backend.ros2_runtime import ros_environment
+from backend.ros2_runtime import ros_environment, ros_prefix
 
 
 class Ros2CameraError(RuntimeError):
@@ -84,7 +84,7 @@ class Ros2CameraService:
     def configuration_error(self):
         if not Path(self.python).is_file():
             return 'ROS Python not found: ' + self.python
-        prefix = Path(os.getenv('R1_ROS_PREFIX', '/opt/ros/' + os.getenv('ROS_DISTRO', 'jazzy')))
+        prefix = ros_prefix()
         if not (prefix / 'share/rclpy').is_dir():
             return 'ROS2 rclpy is not installed at ' + str(prefix)
         return None
@@ -141,7 +141,7 @@ class Ros2CameraService:
         threading.Thread(target=output, name='ros2-' + name + '-log', daemon=True).start()
 
     def _driver_command(self, fps, depth, env):
-        prefix = Path(os.getenv('R1_ROS_PREFIX', '/opt/ros/' + env.get('ROS_DISTRO', 'jazzy')))
+        prefix = Path(os.environ['R1_ROS_PREFIX']) if os.getenv('R1_ROS_PREFIX') else ros_prefix(env)
         launch_file = prefix / 'share/realsense2_camera/launch/rs_launch.py'
         launch_text = launch_file.read_text() if launch_file.is_file() else ''
         legacy = 'rgb_camera.profile' in launch_text and 'rgb_camera.color_profile' not in launch_text

@@ -166,3 +166,17 @@ class Ros2CameraTests(unittest.TestCase):
             self.assertIn('bridge exited', service.status()['error'])
         finally:
             service._directory.cleanup()
+
+
+class RosPrefixTests(unittest.TestCase):
+    def test_prefix_prefers_explicit_settings_then_installed_ros2(self):
+        from pathlib import Path
+        from unittest.mock import patch
+        from backend.ros2_runtime import ros_prefix
+        self.assertEqual(ros_prefix({'R1_ROS_PREFIX': '/x/ros', 'ROS_DISTRO': 'foxy'}), Path('/x/ros'))
+        self.assertEqual(ros_prefix({'ROS_DISTRO': 'humble'}), Path('/opt/ros/humble'))
+        installed = {'/opt/ros/foxy/share/rclpy'}   # Jetson: foxy (+ ROS1 noetic, ignored)
+        with patch('pathlib.Path.is_dir', lambda self: str(self) in installed):
+            self.assertEqual(ros_prefix({}), Path('/opt/ros/foxy'))
+        with patch('pathlib.Path.is_dir', lambda self: False):
+            self.assertEqual(ros_prefix({}), Path('/opt/ros/jazzy'))
