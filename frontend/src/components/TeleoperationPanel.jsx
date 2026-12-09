@@ -11,7 +11,6 @@ import {
 
 export function TeleoperationPanel() {
   const [status, setStatus] = useState({ running: false, output: [] })
-  const [inputMode, setInputMode] = useState('controller')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [notification, setNotification] = useState(null)
@@ -19,7 +18,12 @@ export function TeleoperationPanel() {
   const [modeError, setModeError] = useState('')
   const mounted = useRef(true)
   const questHost = window.location.hostname
-  const questUrl = `https://${questHost}:8012/?ws=wss://${questHost}:8012`
+  const questUrl = status.quest_url || `https://${questHost}:8012/?ws=wss://${questHost}:8012`
+  const phaseLabels = {
+    checking_gripper: 'Checking ST3215 gripper…',
+    starting_camera: 'Starting D415 camera server…',
+    launching: 'Launching XR teleoperation…',
+  }
 
   const refresh = useCallback(async () => {
     try {
@@ -92,11 +96,11 @@ export function TeleoperationPanel() {
     setBusy(true)
     setError('')
     try {
-      const result = await startTeleoperation(inputMode)
+      const result = await startTeleoperation('controller')
       setStatus(result)
       setNotification({
         type: 'started',
-        message: 'XR process launched. Check the log for startup errors before connecting Quest 3.',
+        message: 'Session starting: gripper check, camera server, then XR.',
       })
     } catch (requestError) {
       setError(requestError.message)
@@ -117,7 +121,7 @@ export function TeleoperationPanel() {
       setStatus(await startTeleoperationTracking())
       setNotification({
         type: 'started',
-        message: 'Robot tracking started. The frontend button replaced keyboard R.',
+        message: 'Tracking started in WALK mode. Press X on the Quest to switch to MANIPULATION (arms follow).',
       })
     } catch (requestError) {
       setError(requestError.message)
@@ -137,7 +141,7 @@ export function TeleoperationPanel() {
       setStatus(await stopTeleoperation())
       setNotification({
         type: 'stopped',
-        message: 'Teleoperation stopped and the robot was returned to FSM mode 811.',
+        message: 'Teleoperation stopping: arms return home, camera server closes, FSM 811 requested.',
       })
     } catch (requestError) {
       setError(requestError.message)
@@ -172,15 +176,21 @@ export function TeleoperationPanel() {
             ? 'Stopping · FSM 811 requested'
             : status.tracking
               ? `Tracking · PID ${status.pid}`
-              : status.running
-                ? `Ready · PID ${status.pid}`
-                : 'Stopped'}
+              : phaseLabels[status.phase]
+                ? phaseLabels[status.phase]
+                : status.running
+                  ? `Ready · PID ${status.pid}`
+                  : 'Stopped'}
         </span>
       </div>
 
       <p className="teleoperation-warning">
-        Motion is enabled. On the tested R1-A5 firmware, arm SDK mode 816 may block
-        locomotion commands. Keep the robot in view and the emergency stop ready.
+        Quest 3 · R1_A5 right arm + ST3215 gripper · D415 head camera and gripper camera
+        side by side. Locomotion mode: the robot keeps its balance controller (no debug
+        mode). WALK: left stick moves, right stick turns. X toggles MANIPULATION: the robot
+        stops, the arms follow the controllers and the head moves to its fixed pose.
+        A quits. Holding both sticks pressed for 1 s damps the robot (it goes limp, use
+        only when supported). Keep the robot in view and the emergency stop ready.
       </p>
 
       <div className={`teleoperation-mode ${launchReady ? 'ready' : ''}`}>
@@ -206,11 +216,11 @@ export function TeleoperationPanel() {
         </div>
       )}
 
-      {status.running && (
+      {status.running && status.phase !== 'checking_gripper' && status.phase !== 'starting_camera' && (
         <div className="quest-access-card">
           <div>
             <span>QUEST 3 ACCESS</span>
-            <strong>Open this address in the Quest browser, then select Virtual Reality.</strong>
+            <strong>Open this address in the Quest browser, accept the certificate, press Enter VR and wait for the camera image.</strong>
           </div>
           <code>{questUrl}</code>
           <button type="button" className="button secondary" onClick={copyQuestUrl}>Copy address</button>
@@ -220,23 +230,18 @@ export function TeleoperationPanel() {
       <div className="teleoperation-controls">
         <label>
           <span>Input mode</span>
-          <select
-            value={status.running ? status.input_mode : inputMode}
-            disabled={status.running || busy}
-            onChange={(event) => setInputMode(event.target.value)}
-          >
-            <option value="controller">Controller</option>
-            <option value="hand">Hand tracking</option>
+          <select value="controller" disabled>
+            <option value="controller">Controller (required for walk/manipulation)</option>
           </select>
         </label>
         <div className="teleoperation-config">
-          <span>R1_A5 · 30 Hz · eth10</span>
-          <span>Pass-through · Images off · Motion on</span>
+          <span>R1_A5 · {status.config?.end_effector || 'ST3215 gripper'} · {status.config?.network_interface || 'robot interface'}</span>
+          <span>Immersive · D415 + gripper camera · Motion on{status.config?.head_pose ? ` · head ${status.config.head_pose} rad` : ''}</span>
         </div>
         {status.running ? (
           <div className="teleoperation-actions">
             {!status.tracking && !status.stopping && (
-              <button className="button primary" disabled={busy} onClick={beginTracking}>Start robot tracking</button>
+              <button className="button primary" disabled={busy || status.phase !== 'ready'} onClick={beginTracking}>Start robot tracking</button>
             )}
             <button className="button danger" disabled={busy || status.stopping} onClick={stop}>Stop teleoperation</button>
           </div>
@@ -255,6 +260,7 @@ export function TeleoperationPanel() {
       {status.output?.length > 0 && (
         <pre className="teleoperation-output">{status.output.join('\n')}</pre>
       )}
+      {!status.running && status.error && <p className="error-message">Last session: {status.error}</p>}
       {error && <p className="error-message">{error}</p>}
     </section>
   )

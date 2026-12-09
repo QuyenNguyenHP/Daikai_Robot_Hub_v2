@@ -244,7 +244,7 @@ class ServiceSwitchRequest(BaseModel):
 
 
 class TeleoperationStartRequest(BaseModel):
-    input_mode: Literal["hand", "controller"] = "controller"
+    input_mode: Literal["controller"] = "controller"
 
 
 @app.get("/api/health")
@@ -441,11 +441,12 @@ def stop_teleoperation(request: Request) -> _typing38.Dict[str, object]:
     try:
         result = robot_teleoperation(request).stop()
         control = robot_control(request)
-        if not control.network_interface:
-            # Teleoperation is fixed to eth10, so use the same interface for
-            # the immediate post-teleop FSM transition when the backend was
-            # launched without UNITREE_NETWORK_INTERFACE.
-            control = RobotControlService(network_interface="eth10")
+        teleop_interface = (result.get("config") or {}).get("network_interface")
+        if not control.network_interface and teleop_interface:
+            # Use the teleoperation launcher's robot interface for the
+            # post-teleop FSM transition when the backend was launched
+            # without UNITREE_NETWORK_INTERFACE.
+            control = RobotControlService(network_interface=teleop_interface)
         mode = control.execute("teleoperation_stop")
         return {**result, "robot_mode": mode.get("last_fsm_id")}
     except TeleoperationStateError as error:

@@ -602,21 +602,46 @@ Cho backend kế thừa hai biến certificate khi khởi động, hoặc cấu 
 ở `~/.config/xr_teleoperate/` theo README upstream. Với Apple Vision Pro, dùng
 quy trình root CA và SAN chứa IP host trong README upstream, không dùng nguyên
 quy trình PICO/Quest ở trên. Kính phải truy cập được HTTPS/WebSocket port `8012`
-của máy chạy XR. Launcher hiện dùng pass-through, không cần chạy image server,
-bản script đã sửa không import ImageClient cũ trong chế độ này.
+của máy chạy XR.
 
-### 4. Kiểm tra trước khi bật từ web
+### 4. Luồng Quest 3 + D415 + ST3215 (thay luồng pass-through cũ)
 
-Các đường dẫn sau đang hard-code trong `backend/robot_teleoperation.py`:
+Web launcher tương đương `run_r1_quest.sh --walk` của fork xr_teleoperate, nhưng chạy ở
+**locomotion mode** (`--motion`, robot giữ FSM 811 và bộ cân bằng; **không** vào
+debug mode). **Mọi script đều nằm trong dự án này**, không tham chiếu thư mục
+khác: entry `reference_script/teleop_hand_and_arm.py`, gripper
+`reference_script/gripper.py`, còn package `teleop` (robot_arm, ST3215,
+xr_layout, motion_switcher…), `televuer`, `teleimager` và URDF/mesh R1 được copy
+vào `xr_teleop/` (xem `xr_teleop/README.md`). Script tự đặt các đường dẫn này lên
+đầu `sys.path`, nên bản editable của televuer/teleimager trong Conda env không
+được dùng. Conda env (`xr_teleoperate`) chỉ cung cấp thư viện (pinocchio, vuer,
+unitree_sdk2py…). Certificate HTTPS vẫn ở `~/.config/xr_teleoperate/`
+(private key, không đưa vào git). Máy chạy backend phải là máy cắm D415, camera
+gripper và bus servo `/dev/ttyACM0`.
 
-- Conda: `/home/unitree/miniconda3/etc/profile.d/conda.sh`.
-- Working directory: `/home/unitree/xr_teleoperate/teleop`.
-- Environment: `tv`; robot arm: `R1_A5`; interface: `eth10`.
-- Tần số điều khiển: 30 Hz; input: hand hoặc controller; bật `--motion --ipc`.
+Nút **Launch** chạy nền theo thứ tự: `gripper.py status` → `python -m teleimager.image_server --rs` (bản trong `xr_teleop/`)
+(chờ `Running...`, tối đa 15 s) → `reference_script/teleop_hand_and_arm.py
+--head-pose … --network-interface … --img-server-ip …`. Script chỉ còn đúng
+cấu hình này (R1_A5 + ST3215, controller, immersive, locomotion mode, IPC);
+tham số xem `reference_script/TELEOP_HAND_AND_ARM_PARAMETERS.md`. Đầu và waist
+chỉ di chuyển khi vào MANIPULATION (nút X). **Start robot tracking**
+thay phím `r`. **Stop** gửi `CMD_STOP` (tay về home, nhả arm_sdk), tắt camera
+server, rồi yêu cầu FSM 811.
 
-Tần số 30 Hz này là vòng điều khiển XR, không phải FPS YOLO/stereo. Nếu robot
-là R1_A7 hoặc interface khác, phải sửa launcher trước khi chạy; tham số interface
-của backend không tự thay `eth10` hard-code của XR launcher.
+Cấu hình bằng biến môi trường (mặc định theo `run_r1_quest.sh`):
+
+| Biến | Mặc định |
+| --- | --- |
+| `XR_TELEOP_CONDA_SETUP` | `~/miniconda3/etc/profile.d/conda.sh` |
+| `XR_TELEOP_CONDA_ENV` | `xr_teleoperate` |
+| `XR_TELEOP_NETWORK_INTERFACE` | interface truyền cho backend (`python3 -m backend enp4s0`) |
+| `XR_TELEOP_WIFI_INTERFACE` | `wlp3s0` (IP Quest kết nối; URL hiển thị trên web) |
+| `XR_TELEOP_HEAD_POSE` | `0.0135 0.1204` (rad, motor 29 pitch / 30 yaw, giới hạn ±0.6) |
+| `XR_TELEOP_GRIPPER_PORT` / `_SIDE` / `_ID` | `/dev/ttyACM0` / `right` / `6` |
+
+Test không cần phần cứng: `python3 -m unittest discover -s tests -p test_robot_teleoperation.py`.
+
+### 5. Kiểm tra trước khi bật từ web
 
 Kiểm tra toàn bộ import, chưa chạy khối main khởi tạo controller robot:
 

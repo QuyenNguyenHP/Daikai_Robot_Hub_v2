@@ -1,0 +1,73 @@
+# =====================================================
+# Global WebRTC encoder config (applies to ALL cameras).
+# aiortc bitrate caps are module-level, so this is shared by every track.
+# Tune by network: WiFi6 5GHz dedicated -> max ~12M; WiFi5 shared -> max ~8M; public -> max ~4M.
+# =====================================================
+webrtc:
+  bitrate:
+    min: 2000000      # floor under congestion
+    default: 5000000  # startup rate, skips slow-start
+    max: 12000000     # quality ceiling on healthy network
+  gop_length: 60      # frames between keyframes; lower = faster recovery from packet loss
+
+# =====================================================
+# Head camera configuration
+# =====================================================
+# camera topic
+head_camera:
+  # Intel RealSense D415 mounted on the robot head (USB to this PC). Start the server with --rs.
+  # Alternative: R1 built-in head camera via videohub RTSP:
+  #   type: rtp, url: rtsp://192.168.123.161:8551/video, image_shape: [480, 854], fps: 15
+  enable_zmq: true
+  zmq_port : 55555
+  # WebRTC video does not render inside the vuer page (:8012) on Quest 3, so the head stream goes over zmq.
+  enable_webrtc: false
+  webrtc_port : 60001
+  webrtc_codec: h264
+  type: realsense
+  image_shape: [480, 640]
+  binocular: false
+  fps: 30
+  video_id: null
+  serial_number: 732612060712
+  physical_path: null
+  pip_source: null   # e.g. right_wrist_camera to inset it here. Off: teleop composes the side-by-side view itself (--xr-layout)
+  pip_corner: bottom_right
+  pip_scale: 0.35
+  pip_margin: 16
+
+# =====================================================
+# Left wrist camera configuration
+# =====================================================
+left_wrist_camera:
+  enable_zmq: false
+  zmq_port : 55556
+  enable_webrtc: false
+  webrtc_port : 60002
+  webrtc_codec: h264
+  type: uvc
+  image_shape: [480, 640]
+  binocular: false
+  fps: 30
+  video_id: 2
+  serial_number: 200901010001
+  physical_path: null
+
+# =====================================================
+# Right wrist camera configuration
+# =====================================================
+right_wrist_camera:
+  # Gripper camera "USB HD Camera" (on the host PC), read via OpenCV/V4L2.
+  enable_zmq: true          # needed for the PiP overlay and for data recording
+  zmq_port : 55557
+  enable_webrtc: false
+  webrtc_port: 60003
+  webrtc_codec: h264
+  type: opencv
+  rotate: 180               # camera is mounted upside down on the gripper (0 | 90 | 180 | 270)
+  image_shape: [480, 640]
+  binocular: false
+  fps: 30
+  video_id: 0
+  serial_number: null
+  physical_path: /sys/devices/pci0000:00/0000:00:08.1/0000:0a:00.3/usb5/5-2/5-2:1.0

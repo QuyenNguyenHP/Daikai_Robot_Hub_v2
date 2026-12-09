@@ -14,3 +14,6 @@ frontend/node_modules/
 # Locally built Unitree controller and runtime logs
 controllers/unitree_r1/deploy/robots/r1/build/
 controllers/unitree_r1/deploy/robots/r1/log/
+
+# XR teleoperation IK model cache (regenerated from the URDF)
+xr_teleop/teleop/*_model_cache.pkl
