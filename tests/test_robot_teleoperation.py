@@ -45,6 +45,35 @@ FAKE_TELEOP = textwrap.dedent(
 )
 
 
+class FakeRos2Camera:
+    def __init__(self, running=False):
+        self.running = running
+        self.users = set()
+        self.started_profiles = []
+        self.stopped = False
+
+    def status(self):
+        return {"running": self.running, "connected": self.running, "users": sorted(self.users),
+                "camera_profile": "rgb_depth_30", "error": None}
+
+    def start(self, profile):
+        self.started_profiles.append(profile)
+        self.running = True
+
+    def acquire(self, name):
+        self.users.add(name)
+
+    def release(self, name):
+        self.users.discard(name)
+
+    def frame_path(self):
+        return "/dev/shm/r1-ros2-test/frame.npz"
+
+    def stop(self):
+        self.stopped = True
+        self.running = False
+
+
 def wait_for(predicate, timeout=10.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
@@ -66,6 +95,7 @@ class TeleoperationLifecycleTests(unittest.TestCase):
         self.service.IPC_HEARTBEAT = f"ipc://@robot_hub_test_hb_{tag}.ipc"
         self.gripper_ok = True
         self.camera_ready = True
+        self.use_ros2 = False
         py = sys.executable
         test = self
 
@@ -82,6 +112,7 @@ class TeleoperationLifecycleTests(unittest.TestCase):
 
         self.patches = [
             patch.object(TeleoperationConfig, "validate", lambda _self: None),
+            patch.object(TeleoperationConfig, "uses_ros2_camera", lambda _self: test.use_ros2),
             patch.object(TeleoperationConfig, "gripper_status_command", gripper_cmd),
             patch.object(TeleoperationConfig, "camera_command", camera_cmd),
             patch.object(TeleoperationConfig, "teleop_command", teleop_cmd),
@@ -151,6 +182,30 @@ class TeleoperationLifecycleTests(unittest.TestCase):
             self.service.start("hand")
         self.assertFalse(self.service.status()["running"])
 
+    def test_ros2_head_camera_is_started_held_and_released(self):
+        ros2 = FakeRos2Camera()
+        self.service._ros2 = ros2
+        self.use_ros2 = True
+        self.service.start("controller")
+        self.assertTrue(wait_for(lambda: self.service.status()["phase"] == "ready"))
+        self.assertEqual(ros2.started_profiles, ["hand_rgb"])
+        self.assertEqual(ros2.users, {"teleoperation"})
+        self.service.stop()
+        self.assertTrue(wait_for(lambda: not self.service.status()["running"], 20))
+        self.assertEqual(ros2.users, set())
+        self.assertTrue(ros2.stopped)   # it was started for teleoperation only
+
+    def test_running_ros2_camera_is_reused_and_left_running(self):
+        ros2 = FakeRos2Camera(running=True)
+        self.service._ros2 = ros2
+        self.use_ros2 = True
+        self.service.start("controller")
+        self.assertTrue(wait_for(lambda: self.service.status()["phase"] == "ready"))
+        self.assertEqual(ros2.started_profiles, [])
+        self.service.stop()
+        self.assertTrue(wait_for(lambda: not self.service.status()["running"], 20))
+        self.assertFalse(ros2.stopped)
+
     def test_tracking_refused_before_ready(self):
         with self.assertRaises(TeleoperationStateError):
             self.service.begin_tracking()
@@ -180,10 +235,32 @@ class TeleoperationConfigTests(unittest.TestCase):
             self.assertTrue(os.path.exists(path), path)
         self.assertNotIn("xr_teleoperate/", " ".join(config.camera_command()))
 
+    def test_gripper_check_uses_configured_port_and_id(self):
+        with patch.dict(os.environ, {"XR_TELEOP_GRIPPER_PORT": "/dev/ttyCH343USB0", "XR_TELEOP_GRIPPER_ID": "7"}):
+            command = TeleoperationConfig().gripper_status_command()[-1]
+        self.assertIn("status --port /dev/ttyCH343USB0 --id 7", command)
+
+    def test_camera_server_adds_rs_only_for_realsense_configs(self):
+        config = TeleoperationConfig()
+        # The shipped config reads the D415 colour stream from the ROS2 bridge.
+        self.assertTrue(config.uses_ros2_camera())
+        self.assertFalse(config.uses_realsense_sdk())
+        self.assertNotIn("--rs", config.camera_command()[-1])
+        with patch.object(TeleoperationConfig, "uses_realsense_sdk", return_value=True):
+            self.assertTrue(config.camera_command()[-1].endswith("--rs"))
+
+    def test_unreadable_gripper_port_reports_dialout(self):
+        with patch.dict(os.environ, {"XR_TELEOP_NETWORK_INTERFACE": "x", "XR_TELEOP_GRIPPER_PORT": "/dev/fake"}), \
+             patch("os.path.isfile", return_value=True), patch("os.path.isdir", return_value=True), \
+             patch("os.path.exists", return_value=True), patch("os.access", return_value=False):
+            with self.assertRaisesRegex(TeleoperationError, "dialout"):
+                TeleoperationConfig().validate()
+
     def test_head_pose_is_bounded(self):
         with patch.dict(os.environ, {"XR_TELEOP_HEAD_POSE": "0.9 0", "XR_TELEOP_NETWORK_INTERFACE": "x"}), \
-             patch("os.path.isfile", return_value=True), patch("os.path.isdir", return_value=True):
-            with self.assertRaises(TeleoperationError):
+             patch("os.path.isfile", return_value=True), patch("os.path.isdir", return_value=True), \
+             patch("os.path.exists", return_value=True), patch("os.access", return_value=True):
+            with self.assertRaisesRegex(TeleoperationError, "0.6 rad"):
                 TeleoperationConfig().validate()
 
     def test_missing_robot_interface_is_rejected(self):

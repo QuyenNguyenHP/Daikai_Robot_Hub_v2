@@ -686,7 +686,18 @@ class CameraFinder:
         base = "/sys/class/video4linux/"
         if not os.path.exists(base):
             return []
-        return [f"/dev/{x}" for x in sorted(os.listdir(base)) if x.startswith("video")]
+        # Only real hardware nodes (/sys/devices/virtual/... are loopback devices,
+        # e.g. the Jetson's "Depth_Display" /dev/video102, whose read() blocks
+        # forever without a producer and would hang camera discovery).
+        paths = []
+        for x in sorted(os.listdir(base)):
+            if not re.fullmatch(r"video\d+", x):
+                continue
+            device = os.path.realpath(os.path.join(base, x, "device"))
+            if device.startswith("/sys/devices/virtual/"):
+                continue
+            paths.append(f"/dev/{x}")
+        return paths
 
     def _list_uvc_rgb_video_paths(self):
         return [p for p in self.video_paths if self._is_like_rgb(p) and p not in self.rs_video_paths]
@@ -1259,6 +1270,78 @@ class RTPH264Camera(BaseCamera):
             pass
         logger_mp.info(f"[RTPH264Camera] Released {self._cam_topic}")
 
+class Ros2FrameCamera(BaseCamera):
+    """Colour image from the Robot Hub ROS2 RealSense bridge (backend/ros2_worker.py).
+
+    The bridge atomically replaces ``frame.npz`` (keys: sequence, color, ...) with the
+    newest frame of /camera/color/image_raw. Reading the file never opens the USB
+    device, so the D415 stays owned by the ROS2 driver and is shared with Vision.
+    A missing or stale file shows a placeholder instead of stopping the server.
+    """
+    STALE_S = 1.0
+
+    def __init__(self, cam_topic, frame_path, img_shape, fps,
+                 enable_zmq=True, zmq_port=55555, enable_webrtc=False, webrtc_port=66666, webrtc_codec=None):
+        super().__init__(cam_topic, img_shape, fps, enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec)
+        self._frame_path = frame_path
+        self._latest = None
+        self._latest_at = 0.0
+        self._identity = None
+        self._last_warn = 0.0
+        logger_mp.info(str(self))
+
+    def __str__(self):
+        return (
+            f"[Ros2FrameCamera: {self._cam_topic}] {self._frame_path} -> "
+            f"{self._img_shape[0]}x{self._img_shape[1]} @ {self._fps} FPS. "
+            f"ZMQ: {'enabled, zmq port=' + str(self._zmq_port) if self._enable_zmq else 'disabled'}"
+        )
+
+    def _read_latest(self):
+        try:
+            with open(self._frame_path, "rb") as handle:
+                stat = os.fstat(handle.fileno())
+                identity = (stat.st_ino, stat.st_mtime_ns)
+                if identity == self._identity:
+                    return
+                with np.load(handle, allow_pickle=False) as data:
+                    color = data["color"]
+            self._identity = identity
+            if color.ndim == 3 and color.shape[2] == 3:
+                self._latest = color
+                self._latest_at = time.monotonic()
+        except (OSError, ValueError, KeyError, EOFError) as e:  # not written yet / being replaced
+            if time.monotonic() - self._last_warn > 5.0 and self._latest is not None:
+                self._last_warn = time.monotonic()
+                logger_mp.warning(f"[Ros2FrameCamera: {self._cam_topic}] cannot read frame: {e}")
+
+    def _update_frame(self):
+        self._read_latest()
+        H, W = self._img_shape[0], self._img_shape[1]
+        bgr = self._latest
+        if bgr is None:
+            bgr = np.full((H, W, 3), 30, np.uint8)
+            cv2.putText(bgr, "waiting for ROS2 camera", (20, H // 2), cv2.FONT_HERSHEY_SIMPLEX, 0.9, (0, 200, 255), 2)
+        else:
+            age = time.monotonic() - self._latest_at
+            if age > self.STALE_S and time.monotonic() - self._last_warn > 5.0:
+                self._last_warn = time.monotonic()
+                logger_mp.warning(f"[Ros2FrameCamera: {self._cam_topic}] no new ROS2 frame for {age:.1f}s")
+            if bgr.shape[0] != H or bgr.shape[1] != W:
+                bgr = cv2.resize(bgr, (W, H), interpolation=cv2.INTER_LINEAR)
+        bgr = self._apply_rotation(bgr)
+        if self._enable_webrtc:
+            self._webrtc_buffer.write(bgr)
+        if self._enable_zmq:
+            ok, buf = cv2.imencode(".jpg", bgr)
+            if ok:
+                self._zmq_buffer.write(buf.tobytes())
+        if not self._ready.is_set():
+            self._ready.set()
+
+    def release(self):
+        logger_mp.info(f"[Ros2FrameCamera] Released {self._cam_topic}")
+
 class OpenCVCamera(BaseCamera):
     def __init__(self, cam_topic, video_path, img_shape, fps, 
                  enable_zmq=True, zmq_port=55555, enable_webrtc=False, webrtc_port=66666, webrtc_codec=None):
@@ -1466,6 +1549,15 @@ class ImageServer:
                         self._cameras[cam_topic] = OpenCVCamera(cam_topic, video_path, img_shape, fps,
                                                                 enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec)
                         
+
+                elif cam_type == "ros2":
+                    frame_path = cam_cfg.get("frame_path") or os.environ.get("R1_ROS2_FRAME_PATH")
+                    if not frame_path:
+                        self._cameras[cam_topic] = None
+                        logger_mp.error(f"[Image Server] {cam_topic}: type ros2 needs frame_path in the config or R1_ROS2_FRAME_PATH.")
+                    else:
+                        self._cameras[cam_topic] = Ros2FrameCamera(cam_topic, frame_path, img_shape, fps,
+                                                                   enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec)
 
                 elif cam_type == "rtp":
                     self._cameras[cam_topic] = RTPH264Camera(cam_topic, cam_cfg.get("rtp_port", 5002), img_shape, fps,

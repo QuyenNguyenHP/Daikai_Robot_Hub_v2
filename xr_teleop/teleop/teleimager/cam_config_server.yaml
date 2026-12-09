@@ -15,21 +15,26 @@ webrtc:
 # =====================================================
 # camera topic
 head_camera:
-  # Intel RealSense D415 mounted on the robot head (USB to this PC). Start the server with --rs.
-  # Alternative: R1 built-in head camera via videohub RTSP:
-  #   type: rtp, url: rtsp://192.168.123.161:8551/video, image_shape: [480, 854], fps: 15
+  # Intel RealSense D415 on the robot head, USB to the Jetson Orin. It is owned by the Robot Hub
+  # ROS2 RealSense driver (domain 42); its bridge writes the newest colour frame to frame.npz and
+  # the backend passes that path as R1_ROS2_FRAME_PATH. Launching teleoperation starts the ROS2
+  # camera (profile hand_rgb: 640x480 @ 30 FPS, no depth) if it is not already running, so the
+  # D415 is shared with Vision instead of being opened twice.
+  # Alternatives: type: realsense + serial_number: 732612060712 (needs pyrealsense2 and --rs);
+  #   type: rtp, url: rtsp://192.168.123.161:8551/video, image_shape: [480, 854], fps: 15 (R1 built-in camera).
   enable_zmq: true
   zmq_port : 55555
   # WebRTC video does not render inside the vuer page (:8012) on Quest 3, so the head stream goes over zmq.
   enable_webrtc: false
   webrtc_port : 60001
   webrtc_codec: h264
-  type: realsense
+  type: ros2
+  frame_path: null          # null: use R1_ROS2_FRAME_PATH from the backend
   image_shape: [480, 640]
   binocular: false
   fps: 30
   video_id: null
-  serial_number: 732612060712
+  serial_number: null
   physical_path: null
   pip_source: null   # e.g. right_wrist_camera to inset it here. Off: teleop composes the side-by-side view itself (--xr-layout)
   pip_corner: bottom_right
@@ -57,7 +62,7 @@ left_wrist_camera:
 # Right wrist camera configuration
 # =====================================================
 right_wrist_camera:
-  # Gripper camera "USB HD Camera" (on the host PC), read via OpenCV/V4L2.
+  # Gripper camera "USB HD Camera" on the Jetson Orin (/dev/video0), read via OpenCV/V4L2.
   enable_zmq: true          # needed for the PiP overlay and for data recording
   zmq_port : 55557
   enable_webrtc: false
@@ -70,4 +75,4 @@ right_wrist_camera:
   fps: 30
   video_id: 0
   serial_number: null
-  physical_path: /sys/devices/pci0000:00/0000:00:08.1/0000:0a:00.3/usb5/5-2/5-2:1.0
+  physical_path: /sys/devices/platform/3610000.xhci/usb1/1-3/1-3.2/1-3.2:1.0

@@ -84,11 +84,12 @@ async def lifespan(app: FastAPI):
     app.state.face_enrollment = FaceEnrollmentService()
     app.state.voice_ai = VoiceAIClient()
     app.state.robot_services = RobotServiceManager()
-    app.state.robot_teleoperation = RobotTeleoperationService()
     app.state.camera_start_lock = threading.Lock()
     app.state.motion_start_lock = threading.Lock()
     app.state.video_streaming = VideoStreamingService()
     app.state.ros2_camera = Ros2CameraService()
+    # Teleoperation reads the D415 colour stream from the ROS2 bridge.
+    app.state.robot_teleoperation = RobotTeleoperationService(ros2_camera=app.state.ros2_camera)
     app.state.robot_stereo_detection = RobotStereoDetectionService(ros_camera=app.state.ros2_camera)
     app.state.robot_gesture = RobotGestureService(app.state.ros2_camera, app.state.robot_control)
     app.state.robot_auto_walk = RobotAutoWalkService(

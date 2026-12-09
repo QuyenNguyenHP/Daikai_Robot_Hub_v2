@@ -64,8 +64,33 @@ def interface_ipv4(interface: str) -> Optional[str]:
         sock.close()
 
 
+def _first_existing(paths: _typing38.Iterable[str], default: str) -> str:
+    for path in paths:
+        if os.path.exists(path):
+            return path
+    return default
+
+
+def _wireless_interface_with_ipv4(default: str) -> str:
+    """First Wi-Fi interface that has an IPv4 address (wlan0 on the Jetson)."""
+    try:
+        names = sorted(os.listdir("/sys/class/net"))
+    except OSError:
+        return default
+    for name in names:
+        if os.path.isdir(f"/sys/class/net/{name}/wireless") and interface_ipv4(name):
+            return name
+    return default
+
+
 class TeleoperationConfig:
-    """Launcher settings. Defaults follow ``run_r1_quest.sh`` on the host PC."""
+    """Launcher settings. Each value can be overridden by an environment
+    variable; otherwise it is detected so the same code runs on the Jetson
+    (env ``tv``, ``wlan0``, CH343 vendor driver) and on a PC
+    (env ``xr_teleoperate``, ``wlp3s0``, ``cdc_acm``)."""
+
+    GRIPPER_PORTS = ("/dev/ttyCH343USB0", "/dev/ttyACM0")
+    CONDA_ENVS = ("tv", "xr_teleoperate")
 
     def __init__(self, network_interface: Optional[str] = None) -> None:
         # Scripts, modules and robot assets all live in this repository.
@@ -74,15 +99,22 @@ class TeleoperationConfig:
             "XR_TELEOP_CONDA_SETUP",
             os.path.expanduser("~/miniconda3/etc/profile.d/conda.sh"),
         )
-        self.conda_env = _env("XR_TELEOP_CONDA_ENV", "xr_teleoperate")
+        conda_envs_dir = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(self.conda_setup))), "envs"
+        )
+        self.conda_env = _env("XR_TELEOP_CONDA_ENV", os.path.basename(_first_existing(
+            (os.path.join(conda_envs_dir, name) for name in self.CONDA_ENVS), self.CONDA_ENVS[0]
+        )))
         self.network_interface = _env(
             "XR_TELEOP_NETWORK_INTERFACE",
             network_interface or os.environ.get("UNITREE_NETWORK_INTERFACE", ""),
         )
-        self.wifi_interface = _env("XR_TELEOP_WIFI_INTERFACE", "wlp3s0")
+        self.wifi_interface = _env("XR_TELEOP_WIFI_INTERFACE", _wireless_interface_with_ipv4("wlan0"))
         # Fixed head pose for data collection: motor 29 (pitch), motor 30 (yaw), rad.
         self.head_pose = _env("XR_TELEOP_HEAD_POSE", "0.0135 0.1204").split()
-        self.gripper_port = _env("XR_TELEOP_GRIPPER_PORT", "/dev/ttyACM0")
+        self.gripper_port = _env(
+            "XR_TELEOP_GRIPPER_PORT", _first_existing(self.GRIPPER_PORTS, self.GRIPPER_PORTS[0])
+        )
         self.gripper_side = _env("XR_TELEOP_GRIPPER_SIDE", "right")
         self.gripper_id = _env("XR_TELEOP_GRIPPER_ID", "6")
         self.script = os.path.join(PROJECT_ROOT, "reference_script", "teleop_hand_and_arm.py")
@@ -108,6 +140,32 @@ class TeleoperationConfig:
     def teleimager_src(self) -> str:
         return os.path.join(self.teleimager_dir, "src")
 
+    @property
+    def camera_config_path(self) -> str:
+        return os.path.join(self.teleimager_dir, "cam_config_server.yaml")
+
+    def _enabled_camera_types(self) -> Dict[str, str]:
+        """{camera topic: type} for the enabled cameras in cam_config_server.yaml."""
+        try:
+            import yaml
+            with open(self.camera_config_path) as handle:
+                cameras = yaml.safe_load(handle) or {}
+        except Exception:
+            return {}
+        return {
+            topic: str(cfg.get("type", "")).lower()
+            for topic, cfg in cameras.items()
+            if isinstance(cfg, dict) and (cfg.get("enable_zmq") or cfg.get("enable_webrtc"))
+        }
+
+    def uses_realsense_sdk(self) -> bool:
+        """True when an enabled camera has type realsense (needs --rs)."""
+        return "realsense" in self._enabled_camera_types().values()
+
+    def uses_ros2_camera(self) -> bool:
+        """True when an enabled camera reads the Robot Hub ROS2 bridge frame."""
+        return "ros2" in self._enabled_camera_types().values()
+
     def validate(self) -> None:
         checks = (
             (os.path.isfile(self.conda_setup), f"Conda setup script was not found: {self.conda_setup}"),
@@ -123,6 +181,15 @@ class TeleoperationConfig:
         for ok, message in checks:
             if not ok:
                 raise TeleoperationError(message)
+        if not os.path.exists(self.gripper_port):
+            raise TeleoperationError(
+                f"Gripper serial port {self.gripper_port} was not found: is the servo bus adapter plugged in?"
+            )
+        if not os.access(self.gripper_port, os.R_OK | os.W_OK):
+            raise TeleoperationError(
+                f"No permission to open {self.gripper_port}: add this user to the dialout group "
+                "(sudo usermod -aG dialout $USER), then log in again and restart the backend."
+            )
         try:
             pitch, yaw = (float(value) for value in self.head_pose)
         except ValueError as exc:
@@ -139,13 +206,18 @@ class TeleoperationConfig:
         ]
 
     def gripper_status_command(self) -> List[str]:
-        return self.shell(f"python {shlex.quote(self.gripper_script)} status")
+        return self.shell(
+            f"python {shlex.quote(self.gripper_script)} status "
+            f"--port {shlex.quote(self.gripper_port)} --id {shlex.quote(self.gripper_id)}"
+        )
 
     def camera_command(self) -> List[str]:
         # Run the project's teleimager copy, not the Conda env's installed one.
+        # --rs (RealSense SDK) only when the config uses it; on the Jetson the
+        # D415 colour stream is read as a plain UVC camera through OpenCV.
         return self.shell(
             f"env PYTHONPATH={shlex.quote(self.teleimager_src)} "
-            "python -m teleimager.image_server --rs"
+            "python -m teleimager.image_server" + (" --rs" if self.uses_realsense_sdk() else "")
         )
 
     def teleop_command(self, xr_ip: str) -> List[str]:
@@ -174,8 +246,15 @@ class RobotTeleoperationService:
     IPC_DATA = "ipc://@xr_teleoperate_data.ipc"
     IPC_HEARTBEAT = "ipc://@xr_teleoperate_hb.ipc"
 
-    def __init__(self, network_interface: Optional[str] = None) -> None:
+    ROS2_USER = "teleoperation"
+    ROS2_PROFILE = "hand_rgb"  # colour only, 640x480 @ 30 FPS
+    ROS2_TIMEOUT_S = 20.0
+
+    def __init__(self, network_interface: Optional[str] = None, ros2_camera=None) -> None:
         self._network_interface = network_interface
+        self._ros2 = ros2_camera
+        self._ros2_acquired = False
+        self._ros2_started = False
         self._lock = threading.Lock()
         self._output: _typing38.Deque[str] = deque(maxlen=120)
         self._process: Optional[subprocess.Popen] = None
@@ -278,10 +357,12 @@ class RobotTeleoperationService:
                 self._camera_ready.set()
             self._log(f"[{prefix}] {line}")
 
-    def _spawn(self, command: List[str], cwd: str, prefix: str) -> subprocess.Popen:
+    def _spawn(self, command: List[str], cwd: str, prefix: str,
+               env: Optional[Dict[str, str]] = None) -> subprocess.Popen:
         process = subprocess.Popen(
             command,
             cwd=cwd,
+            env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
@@ -426,12 +507,70 @@ class RobotTeleoperationService:
             )
         self._log("[hub] Gripper OK.")
 
+    def _attach_ros2_camera(self) -> str:
+        """Start (if needed) and hold the ROS2 RealSense camera; return its frame path."""
+        if self._ros2 is None:
+            raise TeleoperationError("The head camera is configured as ros2, but the ROS2 camera service is unavailable.")
+        from backend.ros2_camera import Ros2CameraError
+        try:
+            status = self._ros2.status()
+            if not status.get("running"):
+                self._log(f"[hub] Starting ROS2 RealSense camera (profile {self.ROS2_PROFILE})...")
+                self._ros2.start(profile=self.ROS2_PROFILE)
+                with self._lock:
+                    self._ros2_started = True
+            else:
+                self._log(f"[hub] Using the running ROS2 camera (profile {status.get('camera_profile')}).")
+            self._ros2.acquire(self.ROS2_USER)
+            with self._lock:
+                self._ros2_acquired = True
+            frame_path = str(self._ros2.frame_path())
+        except Ros2CameraError as exc:
+            raise TeleoperationError(f"ROS2 camera: {exc}") from exc
+        deadline = time.monotonic() + self.ROS2_TIMEOUT_S
+        while time.monotonic() < deadline and not self._cancel.is_set():
+            status = self._ros2.status()
+            if status.get("connected"):
+                self._log("[hub] ROS2 colour frames are arriving.")
+                return frame_path
+            if not status.get("running"):
+                raise TeleoperationError(f"ROS2 camera stopped: {status.get('error') or 'see the ROS2 camera log'}")
+            time.sleep(0.2)
+        if not self._cancel.is_set():
+            raise TeleoperationError(
+                f"No ROS2 colour frames within {self.ROS2_TIMEOUT_S:.0f} s: "
+                f"{self._ros2.status().get('error') or 'is the D415 connected to the Jetson?'}"
+            )
+        return frame_path
+
+    def _detach_ros2_camera(self) -> None:
+        with self._lock:
+            acquired, started = self._ros2_acquired, self._ros2_started
+            self._ros2_acquired = self._ros2_started = False
+        if self._ros2 is None or not (acquired or started):
+            return
+        if acquired:
+            self._ros2.release(self.ROS2_USER)
+        if started:
+            try:
+                if not self._ros2.status().get("users"):
+                    self._ros2.stop()
+                    self._log("[hub] ROS2 camera stopped (it was started for teleoperation).")
+            except Exception as exc:
+                self._log(f"[hub] ROS2 camera left running: {exc}")
+
     def _start_camera(self, config: TeleoperationConfig) -> None:
+        env = None
+        if config.uses_ros2_camera():
+            frame_path = self._attach_ros2_camera()
+            if self._cancel.is_set():
+                return
+            env = dict(os.environ, R1_ROS2_FRAME_PATH=frame_path)
         self._log("[hub] Starting camera server (D415 + gripper camera)...")
         with self._lock:
             if self._cancel.is_set():
                 return
-            self._camera = self._spawn(config.camera_command(), config.teleimager_dir, "camera")
+            self._camera = self._spawn(config.camera_command(), config.teleimager_dir, "camera", env)
             camera = self._camera
         deadline = time.monotonic() + self.CAMERA_TIMEOUT_S
         while time.monotonic() < deadline:
@@ -489,6 +628,7 @@ class RobotTeleoperationService:
             process, camera = self._process, self._camera
         self._terminate(process, signal.SIGINT, 12.0)
         self._terminate(camera, signal.SIGINT, 5.0)
+        self._detach_ros2_camera()
         with self._lock:
             if process is not None and process.poll() is not None:
                 self._exit_code = process.returncode
@@ -553,3 +693,4 @@ class RobotTeleoperationService:
                 process, camera = self._process, self._camera
             self._terminate(process, signal.SIGINT, 5.0)
             self._terminate(camera, signal.SIGINT, 3.0)
+            self._detach_ros2_camera()
