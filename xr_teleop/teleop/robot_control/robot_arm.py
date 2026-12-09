@@ -108,6 +108,7 @@ class R1_A5_ArmController:
         self.all_motor_q = self.get_current_motor_q()
         # hold the arms where they are (instead of zero) until the operator starts teleoperation
         self.q_target = self.get_current_dual_arm_q()
+        self._last_cmd_q = self.q_target.copy()     # last arm command actually published
         logger_mp.debug(f"Current all body motor state q:\n{self.all_motor_q} \n")
         logger_mp.debug(f"Current two arms motor state q:\n{self.get_current_dual_arm_q()}\n")
         logger_mp.info("Initialize R1 A5 joint commands...")
@@ -200,11 +201,24 @@ class R1_A5_ArmController:
             self.arm_sdk_weight_target = 1.0
         logger_mp.info("[R1_A5_ArmController] MANIPULATION: taking over arms (arm_sdk -> 100%)")
 
-    def enter_locomotion(self, ramp=1.5):
-        """Hand the arms back to the locomotion controller."""
+    def enter_locomotion(self, ramp=1.5, hold_arms=False):
+        """Leave manipulation.
+
+        hold_arms=False hands the arms back to the locomotion controller, which
+        moves them to its own walking pose. hold_arms=True keeps arm_sdk at 100%
+        and freezes the arms (and head) at the last commanded pose while the
+        legs walk.
+        """
         if not self.motion_mode:
             return
         with self.ctrl_lock:
+            if hold_arms and self.arm_sdk_weight_target > 0.0:
+                # Freeze at the last published command, not the measured pose, so
+                # gravity sag does not lower the arms each time X is pressed.
+                self.q_target = self._last_cmd_q.copy()
+                self._approach_until = 0.0
+                logger_mp.info("[R1_A5_ArmController] LOCOMOTION: holding the arm pose (arm_sdk stays 100%)")
+                return
             self.arm_sdk_ramp_rate = 1.0 / max(ramp, 0.1)
             self.arm_sdk_weight_target = 0.0
         logger_mp.info("[R1_A5_ArmController] LOCOMOTION: releasing arms (arm_sdk -> 0%)")
@@ -271,6 +285,7 @@ class R1_A5_ArmController:
                     if time.time() < self._approach_until:
                         vel = min(vel, self._approach_vel)
                     cliped_arm_q_target = self.clip_arm_q_target(arm_q_target, velocity_limit = vel)
+                self._last_cmd_q = np.array(cliped_arm_q_target, copy=True)
 
                 for idx, id in enumerate(R1_A5_JointArmIndex):
                     self.msg.motor_cmd[id].q = cliped_arm_q_target[idx]

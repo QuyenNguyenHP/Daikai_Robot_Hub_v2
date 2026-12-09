@@ -188,8 +188,8 @@ export function TeleoperationPanel() {
         Quest 3 · R1_A5 right arm + ST3215 gripper · D415 head camera and gripper camera
         side by side. Locomotion mode: the robot keeps its balance controller (no debug
         mode). WALK: left stick moves, right stick turns. X toggles MANIPULATION: the robot
-        stops, the arms follow the controllers and the head moves to its fixed pose.
-        A quits. Holding both sticks pressed for 1 s damps the robot (it goes limp, use
+        stops, the arms follow the controllers and the head moves to its fixed pose. Press X
+        again to walk: the arms and head keep the pose they had. A quits. Holding both sticks pressed for 1 s damps the robot (it goes limp, use
         only when supported). Keep the robot in view and the emergency stop ready.
       </p>
 

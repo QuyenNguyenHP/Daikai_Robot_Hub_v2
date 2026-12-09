@@ -624,7 +624,8 @@ Nút **Launch** chạy nền theo thứ tự: `gripper.py status` → `python -m
 --head-pose … --network-interface … --img-server-ip …`. Script chỉ còn đúng
 cấu hình này (R1_A5 + ST3215, controller, immersive, locomotion mode, IPC);
 tham số xem `reference_script/TELEOP_HAND_AND_ARM_PARAMETERS.md`. Đầu và waist
-chỉ di chuyển khi vào MANIPULATION (nút X). **Start robot tracking**
+chỉ di chuyển khi vào MANIPULATION (nút X); bấm X lần nữa để đi, tay và đầu
+giữ nguyên tư thế cuối. **Start robot tracking**
 thay phím `r`. **Stop** gửi `CMD_STOP` (tay về home, nhả arm_sdk), tắt camera
 server, rồi yêu cầu FSM 811.
 

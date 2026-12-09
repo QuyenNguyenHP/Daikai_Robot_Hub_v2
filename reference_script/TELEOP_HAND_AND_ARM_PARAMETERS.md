@@ -36,7 +36,7 @@ instead of these.
 | Left stick | WALK: forward/back up to 0.5 m/s, sideways up to 0.4 m/s |
 | Right stick (x) | WALK: turn up to 0.9 rad/s |
 | Right trigger | Gripper: 0 = closed, fully pressed = open |
-| X | Toggle WALK ↔ MANIPULATION (robot stops, arms follow the controllers) |
+| X | Toggle WALK ↔ MANIPULATION (robot stops, arms follow the controllers). Back in WALK the arms and head hold the last MANIPULATION pose |
 | A | Quit (arms go home, arm_sdk released) |
 | Both sticks pressed for 1 s | Damp: the robot goes limp. Use only when it is supported |
 
