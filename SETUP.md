@@ -628,16 +628,37 @@ chỉ di chuyển khi vào MANIPULATION (nút X). **Start robot tracking**
 thay phím `r`. **Stop** gửi `CMD_STOP` (tay về home, nhả arm_sdk), tắt camera
 server, rồi yêu cầu FSM 811.
 
-Cấu hình bằng biến môi trường (mặc định theo `run_r1_quest.sh`):
+Chạy trên **Jetson Orin** (D415, camera gripper và bus servo cắm vào Jetson):
+
+```bash
+cd ~/Daikai_Robot_Hub_v2 && .venv/bin/python -m backend eth10 --host 0.0.0.0 --port 8010
+```
+
+- **Camera đầu (D415)** lấy ảnh màu từ ROS2 (`realsense2_camera`, domain 42), không dùng
+  `pyrealsense2`: bridge của Robot Hub ghi `frame.npz`, camera server đọc qua
+  `type: ros2` trong `cam_config_server.yaml`. Khi Launch, nếu camera ROS2 đang tắt thì
+  backend tự bật (profile `hand_rgb`, 640×480 @ 30 FPS), giữ nó trong suốt phiên (user
+  `teleoperation`, nên không tắt được từ panel ROS2) và tắt lại khi Stop. Nếu camera ROS2
+  đã chạy sẵn (ví dụ cho Vision) thì dùng chung và để nguyên. Bản ROS2 được tự nhận
+  (Jetson: `/opt/ros/foxy`); đặt `R1_ROS_PREFIX` nếu cần.
+- **Camera gripper** đọc qua OpenCV theo `physical_path` USB trong `cam_config_server.yaml`
+  (đổi cổng USB thì cập nhật đường dẫn này).
+- **Gripper ST3215**: Jetson dùng driver CH343 của WCH nên cổng là `/dev/ttyCH343USB0`
+  (máy PC dùng `cdc_acm`: `/dev/ttyACM0`); launcher tự chọn cổng nào đang có. User chạy
+  backend phải thuộc nhóm `dialout`: `sudo usermod -aG dialout unitree`, sau đó đăng nhập lại.
+- Env `tv` cần thêm: `pip install pyserial==3.5 aiortc==1.10.1 av==13.1.0 pupil-labs-uvc==1.0.8`.
+
+Các giá trị tự nhận, có thể ghi đè bằng biến môi trường:
 
 | Biến | Mặc định |
 | --- | --- |
 | `XR_TELEOP_CONDA_SETUP` | `~/miniconda3/etc/profile.d/conda.sh` |
-| `XR_TELEOP_CONDA_ENV` | `xr_teleoperate` |
-| `XR_TELEOP_NETWORK_INTERFACE` | interface truyền cho backend (`python3 -m backend enp4s0`) |
-| `XR_TELEOP_WIFI_INTERFACE` | `wlp3s0` (IP Quest kết nối; URL hiển thị trên web) |
+| `XR_TELEOP_CONDA_ENV` | env đầu tiên có sẵn trong `tv`, `xr_teleoperate` |
+| `XR_TELEOP_NETWORK_INTERFACE` | interface truyền cho backend (`eth10` trên Jetson) |
+| `XR_TELEOP_WIFI_INTERFACE` | card Wi-Fi đầu tiên có IPv4 (`wlan0` trên Jetson); URL Quest hiển thị trên web |
 | `XR_TELEOP_HEAD_POSE` | `0.0135 0.1204` (rad, motor 29 pitch / 30 yaw, giới hạn ±0.6) |
-| `XR_TELEOP_GRIPPER_PORT` / `_SIDE` / `_ID` | `/dev/ttyACM0` / `right` / `6` |
+| `XR_TELEOP_GRIPPER_PORT` | `/dev/ttyCH343USB0` hoặc `/dev/ttyACM0` (cổng nào tồn tại) |
+| `XR_TELEOP_GRIPPER_SIDE` / `_ID` | `right` / `6` |
 
 Test không cần phần cứng: `python3 -m unittest discover -s tests -p test_robot_teleoperation.py`.
 
