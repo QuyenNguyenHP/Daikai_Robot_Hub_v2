@@ -827,6 +827,7 @@ main.monitor-main { max-width: 1800px; padding: 24px clamp(16px, 2vw, 36px) 32px
 
 .gripper-workspace { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.15fr); gap: 24px; align-items: start; margin-top: 24px; }
 .manual-arm-panel .gripper-workspace h3 { margin: 0 0 16px; }
+.gripper-controls { display: grid; gap: 28px; }
 .gripper-camera-heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 12px; }
 .manual-arm-panel .gripper-camera-heading h3 { margin: 0; }
 .gripper-camera-actions { display: flex; flex-wrap: wrap; gap: 8px; }

@@ -1,13 +1,16 @@
 """Quest 3 teleoperation of Unitree R1_A5 for Robot Hub.
 
 Launched by backend/robot_teleoperation.py (cwd: xr_teleop/teleop). Fixed setup:
-  * R1_A5 arms, custom ST3215 gripper, Quest controllers, immersive view
+  * R1_A5 arms, custom ST3215 grippers on one serial bus (right; optional
+    left), each closed by the trigger on that side, Quest controllers, immersive view
     (D415 head camera + gripper camera side by side, from the teleimager server);
   * locomotion mode: the robot keeps the Unitree balance controller.
     WALK: left stick moves, right stick turns. X toggles MANIPULATION (robot
     stops, arms follow the controllers through rt/arm_sdk). A quits.
     Both sticks pressed for 1 s: Damp (robot goes limp; only when supported);
-  * start/stop come from the backend over IPC (CMD_START / CMD_STOP).
+  * start/stop come from the backend over IPC (CMD_START / CMD_STOP); the
+    Robot Hub gripper panel moves a gripper over IPC (CMD_GRIPPER) until that
+    side's trigger moves again.
 """
 import argparse
 import os
@@ -48,6 +51,7 @@ from teleop.utils.xr_layout import compose_side_by_side, SIDE_BY_SIDE_SHAPE
 START = False  # robot follows the operator
 STOP = False   # exit
 READY = False  # initialised, waiting for START
+GRIPPER_CTRL = None  # set once the grippers answer; serves CMD_GRIPPER from Robot Hub
 
 
 def on_press(key):
@@ -61,6 +65,15 @@ def on_press(key):
         logger_mp.warning(f"[on_press] {key} has no action.")
 
 
+def on_request(msg: dict) -> dict:
+    """IPC commands with a payload: CMD_GRIPPER from the Robot Hub gripper panel."""
+    if msg.get("cmd") != "CMD_GRIPPER":
+        raise ValueError(f"cmd not supported: {msg.get('cmd')}")
+    if GRIPPER_CTRL is None:
+        raise RuntimeError("Grippers are not initialised yet")
+    return GRIPPER_CTRL.handle_ipc(msg)
+
+
 def get_state() -> dict:
     """Heartbeat state published over IPC."""
     return {"START": START, "STOP": STOP, "READY": READY}
@@ -72,6 +85,8 @@ if __name__ == '__main__':
     parser.add_argument('--gripper-side', type=str, choices=['left', 'right'], default='right', help='arm carrying the ST3215 gripper')
     parser.add_argument('--gripper-port', type=str, default='/dev/ttyACM0', help='serial port of the servo bus adapter')
     parser.add_argument('--gripper-id', type=int, default=6, help='ST3215 servo id')
+    parser.add_argument('--second-gripper-id', type=int, default=None,
+                        help='ST3215 servo id of a gripper on the other arm (same serial bus); omit for one gripper')
     parser.add_argument('--img-server-ip', type=str, required=True, help='IP of the teleimager server and of the Quest web page')
     parser.add_argument('--network-interface', type=str, required=True, help='network interface to the robot, e.g. enp4s0')
     parser.add_argument('--head-pose', type=float, nargs=2, default=None, metavar=('PITCH', 'YAW'),
@@ -83,7 +98,7 @@ if __name__ == '__main__':
     try:
         ChannelFactoryInitialize(0, networkInterface=args.network_interface)
 
-        ipc_server = IPC_Server(on_press=on_press, get_state=get_state)
+        ipc_server = IPC_Server(on_press=on_press, get_state=get_state, on_request=on_request)
         ipc_server.start()
 
         # cameras: the head image (plus the gripper camera, side by side) is sent to the headset
@@ -126,16 +141,20 @@ if __name__ == '__main__':
         arm_ik = R1_A5_ArmIK()
         arm_ctrl = R1_A5_ArmController(motion_mode=True, head_target_q=args.head_pose)
 
-        # gripper: Quest trigger 0..10 -> ST3215 position
+        # grippers: each Quest trigger 0..10 -> the ST3215 on that arm
         left_gripper_value = Value('d', 10.0, lock=True)   # 10 = open
         right_gripper_value = Value('d', 10.0, lock=True)
         dual_gripper_data_lock = Lock()
         dual_gripper_state_array = Array('d', 2, lock=False)
         dual_gripper_action_array = Array('d', 2, lock=False)
+        grippers = {args.gripper_side: args.gripper_id}
+        if args.second_gripper_id is not None:
+            grippers['left' if args.gripper_side == 'right' else 'right'] = args.second_gripper_id
         gripper_ctrl = ST3215_Gripper_Controller(left_gripper_value, right_gripper_value, dual_gripper_data_lock,
                                                  dual_gripper_state_array, dual_gripper_action_array,
-                                                 side=args.gripper_side, port=args.gripper_port, servo_id=args.gripper_id,
+                                                 grippers=grippers, port=args.gripper_port,
                                                  input_range=(0.0, 10.0), xr_motion_data_ready_in=xr_motion_data_ready)
+        GRIPPER_CTRL = gripper_ctrl
 
         logger_mp.info("----------------------------------------------------------------")
         logger_mp.info("🟢  Waiting for 'Start robot tracking' (CMD_START) from Robot Hub.")

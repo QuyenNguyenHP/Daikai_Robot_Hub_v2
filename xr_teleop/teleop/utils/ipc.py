@@ -10,8 +10,11 @@ IPC between Robot Hub (backend/robot_teleoperation.py) and the teleop process.
 Requests (REQ -> REP, ipc://@xr_teleoperate_data.ipc):
     {"reqid": <unique id>, "cmd": "CMD_START"}   start tracking
     {"reqid": <unique id>, "cmd": "CMD_STOP"}    exit (arms go home)
+    {"reqid": <unique id>, "cmd": "CMD_GRIPPER", "side": "left"|"right",
+     "action": "status"|"move", "position": <servo position, move only>}
 Reply:
     {"repid": <reqid>, "status": "ok", "msg": "ok"}
+    {"repid": <reqid>, "status": "ok", "msg": "ok", "data": {...}}   CMD_GRIPPER
     {"repid": <reqid> | 0 | 1, "status": "error", "msg": "..."}   0: no reqid, 1: internal error
 
 Heartbeat (PUB, ipc://@xr_teleoperate_hb.ipc): {"START": bool, "STOP": bool, "READY": bool}
@@ -30,12 +33,15 @@ class IPC_Server:
         "CMD_STOP": "q",           # exit
     }
 
-    def __init__(self, on_press=None, get_state=None, hb_fps=10.0):
+    def __init__(self, on_press=None, get_state=None, hb_fps=10.0, on_request=None):
         """
         Args:
-            on_press  : callback(cmd:str), called for every command
-            get_state : callback() -> dict, provides current heartbeat state
-            hb_fps    : heartbeat publish frequency
+            on_press   : callback(cmd:str), called for every command in cmd_map
+            get_state  : callback() -> dict, provides current heartbeat state
+            hb_fps     : heartbeat publish frequency
+            on_request : optional callback(msg:dict) -> dict for commands outside
+                         cmd_map (e.g. CMD_GRIPPER); its result is the reply "data".
+                         An exception becomes an error reply with its message.
         """
         if callable(on_press):
             self.on_press = on_press
@@ -46,6 +52,7 @@ class IPC_Server:
             self.get_state = get_state
         else:
             raise ValueError("[IPC_Server] get_state callback function must be provided")
+        self.on_request = on_request if callable(on_request) else None
         self._hb_interval = 1.0 / float(hb_fps)
         self._running = True
         self._data_loop_thread = None
@@ -110,6 +117,14 @@ class IPC_Server:
             cmd = msg.get("cmd", None)
             if not cmd:
                 return {"repid": reqid, "status": "error", "msg": "cmd not provided"}
+
+            # commands with a payload and a data reply
+            if cmd not in self.cmd_map and self.on_request is not None:
+                try:
+                    data = self.on_request(msg)
+                except Exception as e:
+                    return {"repid": reqid, "status": "error", "msg": str(e)}
+                return {"repid": reqid, "status": "ok", "msg": "ok", "data": data}
 
             # unsupported cmd
             if cmd not in self.cmd_map:

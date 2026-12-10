@@ -12,6 +12,34 @@ class GripperOpeningTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 gripper.opening_position(value)
 
+    def test_left_gripper_uses_its_own_calibration_and_full_range(self):
+        self.assertEqual(gripper.opening_position(0, 'left'), 889)
+        self.assertEqual(gripper.opening_position(100, 'left'), 1514)
+        self.assertEqual(gripper.target_position('open', side='left'), 1514)
+        self.assertEqual(gripper.target_position('open', side='right'), 1165)
+        self.assertIsNone(gripper.target_position('status', side='left'))
+        with self.assertRaises(ValueError):
+            gripper.opening_position(100.5, 'left')
+        with self.assertRaises(ValueError):
+            gripper.target_position('open', side='middle')
+
+    def test_left_commands_address_servo_4(self):
+        with patch.object(gripper, 'STS') as factory, patch.object(
+            gripper, 'status', return_value={'position': 1400}
+        ), patch.object(gripper, 'goto') as move:
+            gripper.command('close', side='left')
+            move.assert_called_once_with(factory.return_value, 4, 889, guard=True)
+        with patch.object(gripper, 'STS') as factory, patch.object(
+            gripper, 'status', return_value={'position': 900}
+        ), patch.object(gripper, 'goto') as move:
+            gripper.command('open', side='left')
+            move.assert_called_once_with(factory.return_value, 4, 1514, guard=False)
+
+    def test_opening_percent_uses_the_servo_calibration(self):
+        bus = Mock()
+        bus.read.side_effect = [bytes([0x84, 0x04]) + bytes(13), b"\x01"]   # position 1156
+        self.assertEqual(gripper.status(bus, 4)['opening_percent'], 42.7)
+
     def test_partial_closing_is_guarded_and_bus_is_closed(self):
         with patch.object(gripper, 'STS') as factory, patch.object(
             gripper, 'status', return_value={'position': 1500}

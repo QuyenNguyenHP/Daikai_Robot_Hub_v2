@@ -31,7 +31,6 @@ from backend.robot_development import DevelopmentService
 
 from backend.robot_battery import RobotBatteryService
 from backend.gripper_camera import router as gripper_camera_router
-from backend.robot_gripper import MAX_OPENING_PERCENT
 from backend.robot_imu import RobotIMUService
 from backend.robot_control import (
     RobotControlBusyError,
@@ -537,17 +536,25 @@ def manual_arm(request: Request, payload: ManualArmRequest):
 
 class GripperRequest(BaseModel):
     action: Literal["open", "close", "status", "set"]
-    opening_percent: float = Field(default=MAX_OPENING_PERCENT, ge=0, le=MAX_OPENING_PERCENT, allow_inf_nan=False)
+    side: Literal["left", "right"] = "right"
+    # Per-side cap (right 50%, left 100%) is checked in backend.robot_gripper.
+    opening_percent: _typing38.Optional[float] = Field(default=None, ge=0, le=100, allow_inf_nan=False)
 
 
 @app.post("/api/robot/gripper")
 def gripper_command(request: Request, payload: GripperRequest):
-    # Teleoperation owns the same serial bus; a second writer corrupts its packets.
-    if robot_teleoperation(request).status().get("running"):
-        raise HTTPException(status_code=409, detail="Stop teleoperation before using the gripper panel.")
+    teleoperation = robot_teleoperation(request)
     try:
+        if teleoperation.status().get("running"):
+            # Teleoperation owns the serial bus; a second writer corrupts its packets.
+            # Send the command through it instead: it holds until the Quest trigger moves.
+            return teleoperation.gripper(payload.side, payload.action, payload.opening_percent)
         from backend.robot_gripper import command
-        return command(payload.action, payload.opening_percent)
+        return command(payload.action, payload.opening_percent, payload.side)
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from error
+    except TeleoperationStateError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from error
     except Exception as error:
         raise HTTPException(status_code=503, detail=str(error)) from error
 

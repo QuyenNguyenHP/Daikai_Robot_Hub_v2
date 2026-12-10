@@ -659,6 +659,7 @@ Các giá trị tự nhận, có thể ghi đè bằng biến môi trường:
 | `XR_TELEOP_HEAD_POSE` | `0.0135 0.1204` (rad, motor 29 pitch / 30 yaw, giới hạn ±0.6) |
 | `XR_TELEOP_GRIPPER_PORT` | `/dev/ttyCH343USB0` hoặc `/dev/ttyACM0` (cổng nào tồn tại) |
 | `XR_TELEOP_GRIPPER_SIDE` / `_ID` | `right` / `6` |
+| `XR_TELEOP_SECOND_GRIPPER_ID` | `4` (gripper tay còn lại, cùng bus; `off` để tắt). Không trả lời khi khởi động thì teleop chạy với gripper phải và hiện cảnh báo |
 
 Test không cần phần cứng: `python3 -m unittest discover -s tests -p test_robot_teleoperation.py`.
 

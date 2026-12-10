@@ -9,7 +9,8 @@ are blended in through ``arm_sdk``. Debug mode is never entered.
 A session has three steps, run in a background thread so the HTTP request and
 the motion-start lock are never held for the camera warm-up:
 
-1. ``gripper.py status`` checks that the ST3215 servo answers.
+1. ``gripper.py status`` checks that the ST3215 servos answer: the right gripper
+   (ID 6) is required; the left gripper (ID 4) is used only if it answers.
 2. ``python -m teleimager.image_server --rs`` serves the D415 head camera and gripper camera.
 3. ``reference_script/teleop_hand_and_arm.py`` streams them to the Quest
    (immersive, side by side) and waits for CMD_START from the web UI.
@@ -117,6 +118,10 @@ class TeleoperationConfig:
         )
         self.gripper_side = _env("XR_TELEOP_GRIPPER_SIDE", "right")
         self.gripper_id = _env("XR_TELEOP_GRIPPER_ID", "6")
+        # Optional gripper on the other arm, same serial bus. "off" disables it.
+        second_id = _env("XR_TELEOP_SECOND_GRIPPER_ID", "4")
+        self.second_gripper_id: Optional[str] = None if second_id.lower() in {"off", "none"} else second_id
+        self.second_gripper_available = False  # set by the launch-time status check
         self.script = os.path.join(PROJECT_ROOT, "reference_script", "teleop_hand_and_arm.py")
 
     @property
@@ -177,6 +182,10 @@ class TeleoperationConfig:
             (os.path.isfile(self.script), f"Project teleoperation script was not found: {self.script}"),
             (bool(self.network_interface), "No robot network interface: start the backend with one, e.g. enp4s0."),
             (self.gripper_side in {"left", "right"}, "XR_TELEOP_GRIPPER_SIDE must be left or right."),
+            (self.gripper_id.isdigit(), "XR_TELEOP_GRIPPER_ID must be a servo id."),
+            (self.second_gripper_id is None or (self.second_gripper_id.isdigit()
+                                                and self.second_gripper_id != self.gripper_id),
+             "XR_TELEOP_SECOND_GRIPPER_ID must be another servo id, or off."),
         )
         for ok, message in checks:
             if not ok:
@@ -205,10 +214,22 @@ class TeleoperationConfig:
             f"conda activate {shlex.quote(self.conda_env)} && exec {command}",
         ]
 
-    def gripper_status_command(self) -> List[str]:
+    @property
+    def second_gripper_side(self) -> str:
+        return "left" if self.gripper_side == "right" else "right"
+
+    def grippers(self) -> Dict[str, Optional[int]]:
+        """Servo id per side in this session; None when that side has no gripper."""
+        result: Dict[str, Optional[int]] = {"left": None, "right": None}
+        result[self.gripper_side] = int(self.gripper_id)
+        if self.second_gripper_id and self.second_gripper_available:
+            result[self.second_gripper_side] = int(self.second_gripper_id)
+        return result
+
+    def gripper_status_command(self, servo_id: Optional[str] = None) -> List[str]:
         return self.shell(
             f"python {shlex.quote(self.gripper_script)} status "
-            f"--port {shlex.quote(self.gripper_port)} --id {shlex.quote(self.gripper_id)}"
+            f"--port {shlex.quote(self.gripper_port)} --id {shlex.quote(servo_id or self.gripper_id)}"
         )
 
     def camera_command(self) -> List[str]:
@@ -228,6 +249,8 @@ class TeleoperationConfig:
             f"--gripper-side={self.gripper_side}",
             f"--gripper-port={self.gripper_port}",
             f"--gripper-id={self.gripper_id}",
+            *([f"--second-gripper-id={self.second_gripper_id}"]
+              if self.second_gripper_id and self.second_gripper_available else []),
             "--head-pose", *self.head_pose,
             f"--network-interface={self.network_interface}",
             f"--img-server-ip={xr_ip}",
@@ -270,6 +293,7 @@ class RobotTeleoperationService:
         self._tracking = False
         self._exit_code: Optional[int] = None
         self._stop_requested_at: Optional[float] = None
+        self._gripper_warning: Optional[str] = None
 
     # ----- status -------------------------------------------------------
     @staticmethod
@@ -298,9 +322,13 @@ class RobotTeleoperationService:
                 "motion": True,
                 "tracking": running and self._tracking,
                 "stopping": self._phase == "stopping",
+                "gripper_warning": self._gripper_warning if running else None,
                 "config": None if config is None else {
                     "arm": "R1_A5",
-                    "end_effector": f"ST3215 ({config.gripper_side}, {config.gripper_port})",
+                    "end_effector": "ST3215 " + ", ".join(
+                        f"{side} ID {servo_id}" for side, servo_id in config.grippers().items() if servo_id is not None
+                    ) + f" ({config.gripper_port})",
+                    "grippers": config.grippers(),
                     "display_mode": "immersive",
                     "network_interface": config.network_interface,
                     "wifi_interface": config.wifi_interface,
@@ -313,7 +341,8 @@ class RobotTeleoperationService:
             self._output.append(line)
 
     # ----- IPC to the teleop process -----------------------------------
-    def _ipc_command(self, command: str, timeout_seconds: float = 1.0) -> None:
+    def _ipc_command(self, command: str, timeout_seconds: float = 1.0,
+                     payload: Optional[Dict[str, object]] = None) -> Optional[object]:
         try:
             import zmq
         except ImportError as exc:
@@ -327,7 +356,7 @@ class RobotTeleoperationService:
         sock.connect(self.IPC_DATA)
         request_id = str(uuid.uuid4())
         try:
-            sock.send_json({"reqid": request_id, "cmd": command})
+            sock.send_json({**(payload or {}), "reqid": request_id, "cmd": command})
             if not sock.poll(round(timeout_seconds * 1000)):
                 raise TeleoperationError(
                     "Teleoperation control is not ready yet. Try again shortly."
@@ -337,6 +366,7 @@ class RobotTeleoperationService:
                 raise TeleoperationError(
                     f"Teleoperation rejected {command}: {reply.get('msg', 'unknown error')}"
                 )
+            return reply.get("data")
         except TeleoperationError:
             raise
         except Exception as exc:
@@ -425,6 +455,7 @@ class RobotTeleoperationService:
             self._camera_ready.clear()
             self._cancel.clear()
             self._stop_requested_at = None
+            self._gripper_warning = None
             self._phase = "checking_gripper"
 
         threading.Thread(
@@ -485,11 +516,10 @@ class RobotTeleoperationService:
         finally:
             self._finish_session()
 
-    def _check_gripper(self, config: TeleoperationConfig) -> None:
-        self._log(f"[hub] Checking ST3215 gripper on {config.gripper_port}...")
+    def _gripper_answers(self, config: TeleoperationConfig, servo_id: str) -> bool:
         try:
             result = subprocess.run(
-                config.gripper_status_command(),
+                config.gripper_status_command(servo_id),
                 cwd=config.xr_root,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.STDOUT,
@@ -497,15 +527,35 @@ class RobotTeleoperationService:
                 text=True,
                 timeout=self.GRIPPER_TIMEOUT_S,
             )
-        except subprocess.TimeoutExpired as exc:
-            raise TeleoperationError("Gripper status check timed out.") from exc
+        except subprocess.TimeoutExpired:
+            self._log(f"[hub] Gripper ID {servo_id} status check timed out.")
+            return False
         for line in result.stdout.splitlines()[-8:]:
             self._log(f"[gripper] {line}")
-        if result.returncode != 0:
+        return result.returncode == 0
+
+    def _check_gripper(self, config: TeleoperationConfig) -> None:
+        self._log(f"[hub] Checking ST3215 {config.gripper_side} gripper (ID {config.gripper_id}) "
+                  f"on {config.gripper_port}...")
+        if not self._gripper_answers(config, config.gripper_id):
             raise TeleoperationError(
                 f"Gripper servo not responding on {config.gripper_port} (12 V power?)."
             )
         self._log("[hub] Gripper OK.")
+        config.second_gripper_available = False
+        if not config.second_gripper_id or self._cancel.is_set():
+            return
+        side = config.second_gripper_side
+        self._log(f"[hub] Checking ST3215 {side} gripper (ID {config.second_gripper_id})...")
+        if self._gripper_answers(config, config.second_gripper_id):
+            config.second_gripper_available = True
+            self._log(f"[hub] {side.capitalize()} gripper OK.")
+            return
+        warning = (f"The {side} gripper (ID {config.second_gripper_id}) is not responding; "
+                   f"teleoperation continues with the {config.gripper_side} gripper only.")
+        self._log(f"[hub] {warning}")
+        with self._lock:
+            self._gripper_warning = warning
 
     def _attach_ros2_camera(self) -> str:
         """Start (if needed) and hold the ROS2 RealSense camera; return its frame path."""
@@ -650,6 +700,30 @@ class RobotTeleoperationService:
         with self._lock:
             self._tracking = True
         return self.status()
+
+    def gripper(self, side: str, action: str, opening_percent: Optional[float] = None) -> Dict[str, object]:
+        """Move or read a gripper through the running teleop process, which owns the
+        serial bus. The command holds until that side's Quest trigger moves."""
+        from backend.robot_gripper import target_position
+
+        target = target_position(action, opening_percent, side)  # ValueError for bad input
+        with self._lock:
+            if not self._active():
+                raise TeleoperationStateError("Teleoperation is not running.")
+            if self._phase != "ready" or not self._alive(self._process):
+                raise TeleoperationStateError(
+                    "Teleoperation is starting or stopping and owns the gripper bus. Try again shortly."
+                )
+            config = self._config
+        if config is not None and config.grippers().get(side) is None:
+            raise TeleoperationStateError(f"The {side} gripper is not available in this teleoperation session.")
+        payload: Dict[str, object] = {"side": side, "action": "status" if target is None else "move"}
+        if target is not None:
+            payload["position"] = target
+        data = self._ipc_command("CMD_GRIPPER", payload=payload)
+        if not isinstance(data, dict):
+            raise TeleoperationError("Teleoperation returned no gripper state.")
+        return data
 
     def stop(self) -> Dict[str, object]:
         with self._lock:

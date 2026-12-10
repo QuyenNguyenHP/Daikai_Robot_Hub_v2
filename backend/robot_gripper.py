@@ -32,6 +32,19 @@ def default_port():
     return next((p for p in PORTS if os.path.exists(p)), PORTS[-1])
 OPEN_POS, CLOSE_POS = 1640, 690     # Original calibration for the displayed 0–100% scale.
 MAX_OPENING_PERCENT = 50.0
+# Both grippers share one servo bus. Calibration matches reference_script/gripper.py;
+# 0% = closed, 100% = calibrated open position. The web panel caps the right one at 50%.
+GRIPPERS = {
+    "right": {"servo_id": SERVO_ID, "open": OPEN_POS, "close": CLOSE_POS, "max_percent": MAX_OPENING_PERCENT},
+    "left": {"servo_id": 4, "open": 1514, "close": 889, "max_percent": 100.0},
+}
+_BY_ID = {g["servo_id"]: g for g in GRIPPERS.values()}
+
+
+def gripper_config(side):
+    if side not in GRIPPERS:
+        raise ValueError("Gripper side must be left or right")
+    return GRIPPERS[side]
 SPEED, ACC = 1500, 50                # bước/s, gia tốc
 LOAD_LIMIT = 600                     # ngưỡng tải (0..1000 = 0..100%) để dừng khi kẹp vật
 
@@ -130,8 +143,9 @@ def status(bus, sid):
         "moving": bool(d[10]),
         "current_mA": round(s16(u16(13)) * 6.5, 1),
     }
+    cal = _BY_ID.get(sid, GRIPPERS["right"])
     st["opening_percent"] = round(max(0.0, min(100.0,
-        (st["position"] - CLOSE_POS) * 100.0 / (OPEN_POS - CLOSE_POS))), 1)
+        (st["position"] - cal["close"]) * 100.0 / (cal["open"] - cal["close"]))), 1)
     st["torque"] = bool(bus.read(sid, R_TORQUE, 1)[0])
     st["error"] |= getattr(bus, "response_error", 0) if isinstance(
         getattr(bus, "response_error", 0), int) else 0
@@ -174,42 +188,56 @@ def goto(bus, sid, pos, wait=True, guard=False):
 # Serialize complete transactions, including overload monitoring.
 _LOCK = threading.Lock()
 
-def opening_position(percent):
+def opening_position(percent, side="right"):
     import math
-    if not math.isfinite(percent) or not 0 <= percent <= MAX_OPENING_PERCENT:
-        raise ValueError(f"Opening must be between 0 and {MAX_OPENING_PERCENT:g} percent")
-    return round(CLOSE_POS + (OPEN_POS - CLOSE_POS) * percent / 100)
+    cal = gripper_config(side)
+    if not math.isfinite(percent) or not 0 <= percent <= cal["max_percent"]:
+        raise ValueError(f"Opening must be between 0 and {cal['max_percent']:g} percent")
+    return round(cal["close"] + (cal["open"] - cal["close"]) * percent / 100)
 
 
-def command(action, opening_percent=MAX_OPENING_PERCENT):
+def target_position(action, opening_percent=None, side="right"):
+    """Servo position for open/close/set, or None for status."""
     if action not in {"open", "close", "status", "set"}:
         raise ValueError("Unknown gripper action")
-    target = opening_position(opening_percent) if action == "set" else (
-        opening_position(MAX_OPENING_PERCENT) if action == "open" else CLOSE_POS)
+    cal = gripper_config(side)
+    if action == "status":
+        return None
+    if action == "close":
+        return cal["close"]
+    if action == "open" or opening_percent is None:
+        opening_percent = cal["max_percent"]
+    return opening_position(opening_percent, side)
+
+
+def command(action, opening_percent=None, side="right"):
+    target = target_position(action, opening_percent, side)
+    cal = gripper_config(side)
+    servo_id = cal["servo_id"]
     if not _LOCK.acquire(blocking=False):
         raise RuntimeError("Gripper is busy")
     bus = None
     try:
         bus = STS(default_port(), BAUD)
         if action == "status":
-            return status(bus, SERVO_ID)
+            return status(bus, servo_id)
         # Protect closing, including partial targets; allow opening to release a load.
-        current = status(bus, SERVO_ID)
+        current = status(bus, servo_id)
         if current.get("error", 0) & ~0x20:
             _LOG.error("Gripper motion blocked by status fault: %s", current)
             raise IOError(
                 f"Gripper status error 0x{current['error']:02X}; motion blocked. "
                 "Inspect the servo before resuming."
             )
-        closing = target < current["position"]
+        closing = (target - current["position"]) * (cal["open"] - cal["close"]) < 0
         if closing and (current.get("error", 0) & 0x20
                         or abs(current.get("load_%", 0)) * 10 > LOAD_LIMIT):
             # Do not drive further into an object already detected at preflight.
             p = current["position"]
-            bus.write(SERVO_ID, R_GOAL, [p & 0xFF, p >> 8])
+            bus.write(servo_id, R_GOAL, [p & 0xFF, p >> 8])
             current["stop_reason"] = "load_limit"
             return current
-        return goto(bus, SERVO_ID, target, guard=closing)
+        return goto(bus, servo_id, target, guard=closing)
     finally:
         if bus is not None:
             bus.ser.close()

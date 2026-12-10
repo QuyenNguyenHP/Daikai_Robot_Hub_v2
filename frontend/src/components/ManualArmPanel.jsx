@@ -6,7 +6,12 @@ const right = [-0.092380, 0.015358, 0.145309, -0.068757, 0.064654]
 const left = right.map((q, i) => [1, 2, 4].includes(i) ? -q : q)
 const groups = [{ label: 'Left arm', start: 15, values: left }, { label: 'Right arm', start: 22, values: right }]
 const home = Object.fromEntries(groups.flatMap(g => g.values.map((q, i) => [g.start + i, q])))
-const maxGripperOpening = 50
+// Both grippers share one servo bus. Right is capped at 50% opening, left uses its full range.
+const grippers = [
+  { side: 'left', id: 4, label: 'Left gripper', max: 100 },
+  { side: 'right', id: 6, label: 'Right gripper', max: 50 },
+]
+const initialOpening = Object.fromEntries(grippers.map(g => [g.side, g.max]))
 const angle = (value) => Number.isFinite(value) ? `${(value * 180 / Math.PI).toFixed(1)}°` : '—'
 
 export function ManualArmPanel() {
@@ -18,8 +23,8 @@ export function ManualArmPanel() {
   const [status, setStatus] = useState(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState('')
-  const [gripper, setGripper] = useState(null)
-  const [opening, setOpening] = useState(maxGripperOpening)
+  const [gripperState, setGripperState] = useState({})
+  const [opening, setOpening] = useState(initialOpening)
   const [cameraOpen, setCameraOpen] = useState(false)
   const [cameraError, setCameraError] = useState(false)
   const [cameraRotation, setCameraRotation] = useState(180)
@@ -170,16 +175,18 @@ export function ManualArmPanel() {
     // adding untouched joints from the displayed Home defaults.
     pendingPose.current = { ...pendingPose.current, ...patch }
   }
-  const grip = async (action) => {
+  const grip = async (gripper, action) => {
     if (inFlight.current) return
     inFlight.current = true
     setBusy(true)
     try {
-      const result = await gripperCommand(action, action === 'set' ? opening : undefined)
-      setGripper(result)
-      if (action === 'open') setOpening(maxGripperOpening)
-      if (action === 'close') setOpening(0)
-      setMessage('Gripper updated.')
+      const result = await gripperCommand(action, action === 'set' ? opening[gripper.side] : undefined, gripper.side)
+      setGripperState(current => ({ ...current, [gripper.side]: result }))
+      if (action === 'open') setOpening(current => ({ ...current, [gripper.side]: gripper.max }))
+      if (action === 'close') setOpening(current => ({ ...current, [gripper.side]: 0 }))
+      setMessage(result?.control === 'web' && action !== 'status'
+        ? `${gripper.label} target sent through teleoperation. Moving the ${gripper.side} Quest trigger takes control back.`
+        : `${gripper.label} updated.`)
     }
     catch (error) { setMessage(error.message) }
     finally { inFlight.current = false; setBusy(false) }
@@ -228,18 +235,26 @@ export function ManualArmPanel() {
     </div>
     <p className="mode-detail">The arms hold their targets until you release control or the connection expires.</p>
     <div className="gripper-workspace">
-      <div>
-        <h3>Gripper · ST3215 / ID 6</h3>
-        <label className="manual-joint">
-          <span>Target opening <output>{opening}%</output></span>
-          <input aria-label="Gripper target opening" type="range" min="0" max={maxGripperOpening} step="1"
-            disabled={busy} style={{ '--range-progress': `${100 * opening / maxGripperOpening}%` }} value={opening} onChange={e => setOpening(Number(e.target.value))} />
-        </label>
-        <p className="mode-detail">0% = closed; 50% = maximum opening. Press Apply opening to move. Closing stops at the load limit.</p>
-        <button className="button primary" disabled={busy} onClick={() => grip('set')}>Apply opening</button>
-        <div className="arm-action-toolbar">{[['open', 'Open'], ['close', 'Close'], ['status', 'Read status']].map(([action, label]) =>
-          <button key={action} className="button secondary" disabled={busy} onClick={() => grip(action)}>{label}</button>)}</div>
-        {gripper && <p className="mode-detail">Measured opening {gripper.opening_percent}% · Position {gripper.position} · Load {gripper['load_%']}% · {gripper.temp_C}°C · Error {gripper.error}</p>}
+      <div className="gripper-controls">
+        {grippers.map(gripper => {
+          const value = opening[gripper.side]
+          const measuredGripper = gripperState[gripper.side]
+          return <div key={gripper.side}>
+            <h3>{gripper.label} · ST3215 / ID {gripper.id}</h3>
+            <label className="manual-joint">
+              <span>Target opening <output>{value}%</output></span>
+              <input aria-label={`${gripper.label} target opening`} type="range" min="0" max={gripper.max} step="1"
+                disabled={busy} style={{ '--range-progress': `${100 * value / gripper.max}%` }} value={value}
+                onChange={e => setOpening(current => ({ ...current, [gripper.side]: Number(e.target.value) }))} />
+            </label>
+            <p className="mode-detail">0% = closed; {gripper.max}% = maximum opening. Press Apply opening to move. Closing stops at the load limit.</p>
+            <button className="button primary" disabled={busy} onClick={() => grip(gripper, 'set')}>Apply opening</button>
+            <div className="arm-action-toolbar">{[['open', 'Open'], ['close', 'Close'], ['status', 'Read status']].map(([action, label]) =>
+              <button key={action} className="button secondary" disabled={busy} onClick={() => grip(gripper, action)}>{label}</button>)}</div>
+            {measuredGripper && <p className="mode-detail">Measured opening {measuredGripper.opening_percent}% · Position {measuredGripper.position} · Load {measuredGripper['load_%']}% · {measuredGripper.temp_C}°C · Error {measuredGripper.error}{measuredGripper.control ? ` · Control: ${measuredGripper.control === 'web' ? 'web panel' : 'Quest trigger'}` : ''}</p>}
+          </div>
+        })}
+        <p className="mode-detail">During teleoperation these buttons go through the Quest session. A gripper stays where the panel put it until its Quest trigger moves.</p>
       </div>
       <div className="gripper-camera">
         <div className="gripper-camera-heading">

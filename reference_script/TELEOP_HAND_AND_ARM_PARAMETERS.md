@@ -24,6 +24,7 @@ The script supports a single setup, fixed in the code:
 | `--gripper-side` | `right` | Arm carrying the gripper. Also picks which wrist camera is shown |
 | `--gripper-port` | `/dev/ttyACM0` | Serial port of the servo bus adapter |
 | `--gripper-id` | `6` | ST3215 servo id |
+| `--second-gripper-id` | none | ST3215 servo id of a gripper on the other arm, same bus (Robot Hub passes `4` when it answers). Each trigger drives the gripper on its side |
 | `--frequency` | `30` | Control loop frequency (Hz) |
 
 Vuer parses `--help` before this script does, so `--help` shows Vuer's options

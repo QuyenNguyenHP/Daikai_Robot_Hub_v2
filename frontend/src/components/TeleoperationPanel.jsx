@@ -185,8 +185,9 @@ export function TeleoperationPanel() {
       </div>
 
       <p className="teleoperation-warning">
-        Quest 3 · R1_A5 right arm + ST3215 gripper · D415 head camera and gripper camera
-        side by side. Locomotion mode: the robot keeps its balance controller (no debug
+        Quest 3 · R1_A5 arms + ST3215 grippers (left ID 4, right ID 6) · D415 head camera and
+        gripper camera side by side. Each trigger closes the gripper on its side; the gripper
+        panel below can also move a gripper until its trigger moves again. Locomotion mode: the robot keeps its balance controller (no debug
         mode). WALK: left stick moves, right stick turns. X toggles MANIPULATION: the robot
         stops, the arms follow the controllers and the head moves to its fixed pose.
         A quits. Holding both sticks pressed for 1 s damps the robot (it goes limp, use
@@ -205,6 +206,7 @@ export function TeleoperationPanel() {
         </small>
       </div>
       {modeError && <p className="mode-detail teleoperation-mode-error">{modeError}</p>}
+      {status.gripper_warning && <p className="mode-detail teleoperation-mode-error" role="status">{status.gripper_warning}</p>}
 
       {notification && (
         <div className={`teleoperation-notification ${notification.type}`} role="status">
@@ -235,7 +237,7 @@ export function TeleoperationPanel() {
           </select>
         </label>
         <div className="teleoperation-config">
-          <span>R1_A5 · {status.config?.end_effector || 'ST3215 gripper'} · {status.config?.network_interface || 'robot interface'}</span>
+          <span>R1_A5 · {status.config?.end_effector || 'ST3215 grippers'} · {status.config?.network_interface || 'robot interface'}</span>
           <span>Immersive · D415 + gripper camera · Motion on{status.config?.head_pose ? ` · head ${status.config.head_pose} rad` : ''}</span>
         </div>
         {status.running ? (

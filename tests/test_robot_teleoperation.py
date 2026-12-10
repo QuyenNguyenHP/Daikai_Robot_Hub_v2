@@ -37,7 +37,10 @@ FAKE_TELEOP = textwrap.dedent(
         pub.send_json({"READY": True})
         if rep.poll(50):
             msg = rep.recv_json()
-            rep.send_json({"repid": msg["reqid"], "status": "ok"})
+            reply = {"repid": msg["reqid"], "status": "ok"}
+            if msg["cmd"] == "CMD_GRIPPER":
+                reply["data"] = {"side": msg["side"], "action": msg["action"], "position": msg.get("position")}
+            rep.send_json(reply)
             print("cmd", msg["cmd"], flush=True)
             if msg["cmd"] == "CMD_STOP":
                 done()
@@ -94,13 +97,18 @@ class TeleoperationLifecycleTests(unittest.TestCase):
         self.service.IPC_DATA = f"ipc://@robot_hub_test_data_{tag}.ipc"
         self.service.IPC_HEARTBEAT = f"ipc://@robot_hub_test_hb_{tag}.ipc"
         self.gripper_ok = True
+        self.second_gripper_ok = True
+        self.checked_ids = []
         self.camera_ready = True
         self.use_ros2 = False
         py = sys.executable
         test = self
 
-        def gripper_cmd(_config):
-            return [py, "-c", f"import sys; print('pos 690'); sys.exit({0 if test.gripper_ok else 1})"]
+        def gripper_cmd(config, servo_id=None):
+            servo_id = servo_id or config.gripper_id
+            test.checked_ids.append(servo_id)
+            ok = test.gripper_ok if servo_id == config.gripper_id else test.second_gripper_ok
+            return [py, "-c", f"import sys; print('pos 690'); sys.exit({0 if ok else 1})"]
 
         def camera_cmd(_config):
             text = "Running..." if test.camera_ready else "no camera"
@@ -158,6 +166,43 @@ class TeleoperationLifecycleTests(unittest.TestCase):
         status = self.service.status()
         self.assertIn("Gripper servo not responding", status["error"])
         self.assertFalse(any(line.startswith("[camera]") for line in status["output"]))
+
+    def test_both_grippers_checked_and_web_commands_go_through_ipc(self):
+        self.service.start("controller")
+        self.assertTrue(wait_for(lambda: self.service.status()["phase"] == "ready"))
+        self.assertEqual(self.checked_ids, ["6", "4"])
+        status = self.service.status()
+        self.assertEqual(status["config"]["grippers"], {"left": 4, "right": 6})
+        self.assertIsNone(status["gripper_warning"])
+        self.assertEqual(self.service.gripper("right", "set", 25),
+                         {"side": "right", "action": "move", "position": 928})
+        self.assertEqual(self.service.gripper("right", "open")["position"], 1165)   # 50% cap
+        self.assertEqual(self.service.gripper("left", "open")["position"], 1514)    # full range
+        self.assertEqual(self.service.gripper("left", "close")["position"], 889)
+        self.assertEqual(self.service.gripper("left", "status"),
+                         {"side": "left", "action": "status", "position": None})
+        with self.assertRaises(ValueError):
+            self.service.gripper("right", "set", 60)
+
+    def test_missing_left_gripper_continues_with_right_only(self):
+        self.second_gripper_ok = False
+        self.service.start("controller")
+        self.assertTrue(wait_for(lambda: self.service.status()["phase"] == "ready"))
+        status = self.service.status()
+        self.assertEqual(status["config"]["grippers"], {"left": None, "right": 6})
+        self.assertIn("left gripper (ID 4) is not responding", status["gripper_warning"])
+        with self.assertRaisesRegex(TeleoperationStateError, "left gripper is not available"):
+            self.service.gripper("left", "open")
+        self.assertEqual(self.service.gripper("right", "close")["position"], 690)
+
+    def test_gripper_commands_refused_while_not_ready(self):
+        with self.assertRaises(TeleoperationStateError):
+            self.service.gripper("right", "open")
+        self.camera_ready = False
+        self.service.start("controller")
+        self.assertTrue(wait_for(lambda: self.service.status()["phase"] == "starting_camera"))
+        with self.assertRaisesRegex(TeleoperationStateError, "Try again shortly"):
+            self.service.gripper("right", "open")
 
     def test_camera_not_ready_times_out(self):
         self.camera_ready = False
@@ -224,6 +269,17 @@ class TeleoperationConfigTests(unittest.TestCase):
             "--img-server-ip=192.168.0.53",
         ):
             self.assertIn(expected, command)
+
+    def test_second_gripper_is_passed_only_when_it_answered(self):
+        with patch.dict(os.environ, {"XR_TELEOP_NETWORK_INTERFACE": "enp4s0"}):
+            config = TeleoperationConfig()
+        self.assertNotIn("--second-gripper-id", config.teleop_command("192.168.0.53")[-1])
+        config.second_gripper_available = True
+        self.assertIn("--gripper-id=6 --second-gripper-id=4", config.teleop_command("192.168.0.53")[-1])
+        self.assertEqual(config.grippers(), {"left": 4, "right": 6})
+        self.assertIn("--id 4", config.gripper_status_command("4")[-1])
+        with patch.dict(os.environ, {"XR_TELEOP_SECOND_GRIPPER_ID": "off"}):
+            self.assertIsNone(TeleoperationConfig().second_gripper_id)
 
     def test_all_launch_paths_are_inside_the_project(self):
         project = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))

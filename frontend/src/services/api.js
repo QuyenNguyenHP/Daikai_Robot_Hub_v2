@@ -253,6 +253,6 @@ export const enableHandControl = (settings) => rosPost('/api/robot/hand-control/
 
 export const getManualArmSettings = () => request('/api/robot/manual-arm/settings')
 export const manualArmCommand = (action, joints = {}, speed_deg_s) => rosPost('/api/robot/manual-arm', { action, joints, speed_deg_s })
-export const gripperCommand = (action, opening_percent) => rosPost('/api/robot/gripper', { action, opening_percent })
+export const gripperCommand = (action, opening_percent, side = 'right') => rosPost('/api/robot/gripper', { action, opening_percent, side })
 
 export const getGripperCameraUrl = () => `${API_URL}/api/robot/gripper/camera`
