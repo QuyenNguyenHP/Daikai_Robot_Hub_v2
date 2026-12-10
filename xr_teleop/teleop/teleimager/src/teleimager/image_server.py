@@ -1491,6 +1491,10 @@ class ImageServer:
         self._isaacsim_enable = isaacsim_enable
         self._stop_event = threading.Event()
         self._cameras: dict[str, BaseCamera] = {}
+        # A camera that is missing or fails is dropped on its own; the server stops
+        # only when no camera is left (e.g. a moved gripper camera keeps the head view).
+        self._failed: dict[str, threading.Event] = {}
+        self._failed_lock = threading.Lock()
         if not self._isaacsim_enable:
             self._cam_finder = CameraFinder(realsense_enable, camera_finder_verbose)
         self._responser = ZMQ_Responser(self._cam_config)
@@ -1498,133 +1502,14 @@ class ImageServer:
         self._webrtc_publisher_manager = WebRTC_PublisherManager.get_instance()
         self._publisher_threads = []  # keep references for graceful join
 
-        try:
-            # Load cameras from self.cam_config
-            for cam_topic, cam_cfg in self._cam_config.items():
-                if not cam_cfg.get("enable_zmq", False) and not cam_cfg.get("enable_webrtc", False):
-                    continue
-
-                enable_zmq = cam_cfg.get("enable_zmq", False)
-                zmq_port = cam_cfg.get("zmq_port", None)
-                enable_webrtc = cam_cfg.get("enable_webrtc", False)
-                webrtc_port = cam_cfg.get("webrtc_port", None)
-                webrtc_codec = cam_cfg.get("webrtc_codec", None)
-                cam_type = cam_cfg.get("type", "uvc").lower()
-                if self._isaacsim_enable and cam_type!="isaacsim":
-                    cam_type = "isaacsim"
-                img_shape = cam_cfg.get("image_shape", None)
-                fps = cam_cfg.get("fps", 30)
-                video_id = cam_cfg.get("video_id", "0")
-                video_path = f"/dev/video{video_id}" if video_id else None
-                physical_path = str(cam_cfg.get("physical_path")) if cam_cfg.get("physical_path") else None
-                serial_number = str(cam_cfg.get("serial_number")) if cam_cfg.get("serial_number") else None
-
-                if cam_type == "opencv":
-                    if physical_path is not None:
-                        vpath = self._cam_finder.get_vpath_by_ppath(physical_path)
-                        if vpath is None:
-                            self._cameras[cam_topic] = None
-                            logger_mp.error(f"[Image Server] Cannot find OpenCVCamera for {cam_topic} with physical path {physical_path}")
-                        else:
-                            self._cameras[cam_topic] = OpenCVCamera(cam_topic, vpath, img_shape, fps, 
-                                                                    enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec)
-                            continue
-
-                    if serial_number is not None:
-                        vpath = self._cam_finder.get_vpath_by_sn(serial_number)
-                        if vpath is None:
-                            self._cameras[cam_topic] = None
-                            logger_mp.error(f"[Image Server] Cannot find OpenCVCamera for {cam_topic} with serial number {serial_number}")
-                        else:
-                            self._cameras[cam_topic] = OpenCVCamera(cam_topic, vpath, img_shape, fps, 
-                                                                    enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec)
-                        # once you specify either `physical_path` or `serial_number`, the system will no longer fall back to searching by `video_id`.
-                        # ——— even if no camera matches the given path/serial.
-                        continue
-                    
-                    if not self._cam_finder.is_vpath_exist(video_path):
-                        self._cameras[cam_topic] = None
-                        logger_mp.error(f"[Image Server] Cannot find OpenCVCamera for {cam_topic} with video_id {video_id}")
-                    else:
-                        self._cameras[cam_topic] = OpenCVCamera(cam_topic, video_path, img_shape, fps,
-                                                                enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec)
-                        
-
-                elif cam_type == "ros2":
-                    frame_path = cam_cfg.get("frame_path") or os.environ.get("R1_ROS2_FRAME_PATH")
-                    if not frame_path:
-                        self._cameras[cam_topic] = None
-                        logger_mp.error(f"[Image Server] {cam_topic}: type ros2 needs frame_path in the config or R1_ROS2_FRAME_PATH.")
-                    else:
-                        self._cameras[cam_topic] = Ros2FrameCamera(cam_topic, frame_path, img_shape, fps,
-                                                                   enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec)
-
-                elif cam_type == "rtp":
-                    self._cameras[cam_topic] = RTPH264Camera(cam_topic, cam_cfg.get("rtp_port", 5002), img_shape, fps,
-                                                             enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec,
-                                                             first_frame_timeout=float(cam_cfg.get("first_frame_timeout", 8.0 if cam_cfg.get("url") else 3.0)),
-                                                             url=cam_cfg.get("url"))
-                elif cam_type == "realsense":
-                    if not self._realsense_enable:
-                        self._cameras[cam_topic] = None
-                        logger_mp.error(f"[Image Server] Please start image server with the '--rs' flag to support Realsense {cam_topic}.")
-                    elif not self._cam_finder.is_rs_serial_exist(serial_number):
-                        self._cameras[cam_topic] = None
-                        logger_mp.error(f"[Image Server] Cannot find RealSenseCamera for {cam_topic}")
-                    else:
-                        self._cameras[cam_topic] = RealSenseCamera(cam_topic, serial_number, img_shape, fps,
-                                                                   enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec)
-
-                elif cam_type == "uvc":
-                    uid = None
-                    if physical_path is not None:
-                        uid = self._cam_finder.get_uid_by_ppath(physical_path)
-                        if uid is None:
-                            self._cameras[cam_topic] = None
-                            logger_mp.error(f"[Image Server] Cannot find UVCCamera for {cam_topic} with physical path {physical_path}")
-                        else:
-                            self._cameras[cam_topic] = UVCCamera(cam_topic, uid, img_shape, fps, 
-                                                                 enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec)
-                            continue
-
-                    if serial_number is not None:
-                        uid = self._cam_finder.get_uid_by_sn(serial_number)
-                        if uid is None:
-                            self._cameras[cam_topic] = None
-                            logger_mp.error(f"[Image Server] Cannot find UVCCamera for {cam_topic} with serial number {serial_number}")
-                        else:
-                            self._cameras[cam_topic] = UVCCamera(cam_topic, uid, img_shape, fps, 
-                                                                 enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec)
-                        # once you specify either `physical_path` or `serial_number`, the system will no longer fall back to searching by `video_id`.
-                        # ——— even if no camera matches the given path/serial.
-                        continue
-                elif cam_type == "isaacsim":
-                    # Check if binocular mode is enabled
-                    binocular = cam_cfg.get("binocular", False)
-
-                    # For IsaacSim cameras, determine image source based on camera topic and binocular setting
-                    if binocular:
-                        # Binocular cameras (like head) need to read left+right and concatenate
-                        image_source = "head"  # Special marker for binocular
-                    else:
-                        # Monocular cameras read their specific source
-                        if "left" in cam_topic.lower():
-                            image_source = "left"
-                        elif "right" in cam_topic.lower():
-                            image_source = "right"
-                        else:
-                            image_source = "head"  # fallback
-
-                    self._cameras[cam_topic] = IsaacSimCamera(cam_topic, img_shape, fps,
-                                                                enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec,
-                                                                image_source=image_source, binocular=binocular)
-                else:
-                    logger_mp.error(f"[Image Server] Unknown camera type {cam_type} for {cam_topic}, skipping...")
-                    continue
-        except Exception as e:
-            logger_mp.error(f"[Image Server] Initialization failed: {e}")
-            self._clean_up()
-            raise
+        # Load cameras from self.cam_config. A camera that cannot be opened is left
+        # out (None); start() serves the others.
+        for cam_topic, cam_cfg in self._cam_config.items():
+            try:
+                self._load_camera(cam_topic, cam_cfg)
+            except Exception as e:
+                logger_mp.error(f"[Image Server] {cam_topic} failed to initialise: {e}")
+                self._cameras[cam_topic] = None
 
         for cam_topic, cam in self._cameras.items():
             if cam is not None:
@@ -1633,16 +1518,140 @@ class ImageServer:
                     logger_mp.info(f"[Image Server] {cam_topic} image rotated by {cam._rotate} deg")
         logger_mp.info("[Image Server] Image server has started, waiting for client connections...")
 
+    def _load_camera(self, cam_topic, cam_cfg):
+        """Create one configured camera in self._cameras (None when it is not found)."""
+        if not cam_cfg.get("enable_zmq", False) and not cam_cfg.get("enable_webrtc", False):
+            return
+
+        enable_zmq = cam_cfg.get("enable_zmq", False)
+        zmq_port = cam_cfg.get("zmq_port", None)
+        enable_webrtc = cam_cfg.get("enable_webrtc", False)
+        webrtc_port = cam_cfg.get("webrtc_port", None)
+        webrtc_codec = cam_cfg.get("webrtc_codec", None)
+        cam_type = cam_cfg.get("type", "uvc").lower()
+        if self._isaacsim_enable and cam_type!="isaacsim":
+            cam_type = "isaacsim"
+        img_shape = cam_cfg.get("image_shape", None)
+        fps = cam_cfg.get("fps", 30)
+        video_id = cam_cfg.get("video_id", "0")
+        video_path = f"/dev/video{video_id}" if video_id else None
+        physical_path = str(cam_cfg.get("physical_path")) if cam_cfg.get("physical_path") else None
+        serial_number = str(cam_cfg.get("serial_number")) if cam_cfg.get("serial_number") else None
+
+        if cam_type == "opencv":
+            if physical_path is not None:
+                vpath = self._cam_finder.get_vpath_by_ppath(physical_path)
+                if vpath is None:
+                    self._cameras[cam_topic] = None
+                    logger_mp.error(f"[Image Server] Cannot find OpenCVCamera for {cam_topic} with physical path {physical_path}")
+                else:
+                    self._cameras[cam_topic] = OpenCVCamera(cam_topic, vpath, img_shape, fps, 
+                                                            enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec)
+                # Do not fall back to video_id: that may open another camera (on the
+                # Jetson /dev/video0 is the D415, owned by the ROS2 driver).
+                return
+
+            if serial_number is not None:
+                vpath = self._cam_finder.get_vpath_by_sn(serial_number)
+                if vpath is None:
+                    self._cameras[cam_topic] = None
+                    logger_mp.error(f"[Image Server] Cannot find OpenCVCamera for {cam_topic} with serial number {serial_number}")
+                else:
+                    self._cameras[cam_topic] = OpenCVCamera(cam_topic, vpath, img_shape, fps, 
+                                                            enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec)
+                # once you specify either `physical_path` or `serial_number`, the system will no longer fall back to searching by `video_id`.
+                # ——— even if no camera matches the given path/serial.
+                return
+
+            if not self._cam_finder.is_vpath_exist(video_path):
+                self._cameras[cam_topic] = None
+                logger_mp.error(f"[Image Server] Cannot find OpenCVCamera for {cam_topic} with video_id {video_id}")
+            else:
+                self._cameras[cam_topic] = OpenCVCamera(cam_topic, video_path, img_shape, fps,
+                                                        enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec)
+
+
+        elif cam_type == "ros2":
+            frame_path = cam_cfg.get("frame_path") or os.environ.get("R1_ROS2_FRAME_PATH")
+            if not frame_path:
+                self._cameras[cam_topic] = None
+                logger_mp.error(f"[Image Server] {cam_topic}: type ros2 needs frame_path in the config or R1_ROS2_FRAME_PATH.")
+            else:
+                self._cameras[cam_topic] = Ros2FrameCamera(cam_topic, frame_path, img_shape, fps,
+                                                           enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec)
+
+        elif cam_type == "rtp":
+            self._cameras[cam_topic] = RTPH264Camera(cam_topic, cam_cfg.get("rtp_port", 5002), img_shape, fps,
+                                                     enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec,
+                                                     first_frame_timeout=float(cam_cfg.get("first_frame_timeout", 8.0 if cam_cfg.get("url") else 3.0)),
+                                                     url=cam_cfg.get("url"))
+        elif cam_type == "realsense":
+            if not self._realsense_enable:
+                self._cameras[cam_topic] = None
+                logger_mp.error(f"[Image Server] Please start image server with the '--rs' flag to support Realsense {cam_topic}.")
+            elif not self._cam_finder.is_rs_serial_exist(serial_number):
+                self._cameras[cam_topic] = None
+                logger_mp.error(f"[Image Server] Cannot find RealSenseCamera for {cam_topic}")
+            else:
+                self._cameras[cam_topic] = RealSenseCamera(cam_topic, serial_number, img_shape, fps,
+                                                           enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec)
+
+        elif cam_type == "uvc":
+            uid = None
+            if physical_path is not None:
+                uid = self._cam_finder.get_uid_by_ppath(physical_path)
+                if uid is None:
+                    self._cameras[cam_topic] = None
+                    logger_mp.error(f"[Image Server] Cannot find UVCCamera for {cam_topic} with physical path {physical_path}")
+                else:
+                    self._cameras[cam_topic] = UVCCamera(cam_topic, uid, img_shape, fps, 
+                                                         enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec)
+                    return
+
+            if serial_number is not None:
+                uid = self._cam_finder.get_uid_by_sn(serial_number)
+                if uid is None:
+                    self._cameras[cam_topic] = None
+                    logger_mp.error(f"[Image Server] Cannot find UVCCamera for {cam_topic} with serial number {serial_number}")
+                else:
+                    self._cameras[cam_topic] = UVCCamera(cam_topic, uid, img_shape, fps, 
+                                                         enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec)
+                # once you specify either `physical_path` or `serial_number`, the system will no longer fall back to searching by `video_id`.
+                # ——— even if no camera matches the given path/serial.
+                return
+        elif cam_type == "isaacsim":
+            # Check if binocular mode is enabled
+            binocular = cam_cfg.get("binocular", False)
+
+            # For IsaacSim cameras, determine image source based on camera topic and binocular setting
+            if binocular:
+                # Binocular cameras (like head) need to read left+right and concatenate
+                image_source = "head"  # Special marker for binocular
+            else:
+                # Monocular cameras read their specific source
+                if "left" in cam_topic.lower():
+                    image_source = "left"
+                elif "right" in cam_topic.lower():
+                    image_source = "right"
+                else:
+                    image_source = "head"  # fallback
+
+            self._cameras[cam_topic] = IsaacSimCamera(cam_topic, img_shape, fps,
+                                                        enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec,
+                                                        image_source=image_source, binocular=binocular)
+        else:
+            logger_mp.error(f"[Image Server] Unknown camera type {cam_type} for {cam_topic}, skipping...")
+            return
+
     def _update_frames(self, cam_topic: str, camera: BaseCamera):
         try:
             interval = 1.0 / camera.get_fps()
             next_frame_time = time.monotonic()
-            while not self._stop_event.is_set():
+            while self._camera_running(cam_topic):
                 try:
                     camera._update_frame()
                 except Exception as e:
-                    logger_mp.error(f"[Image Server] Error updating frame for {cam_topic} camera")
-                    self._stop_event.set()
+                    self._drop_camera(cam_topic, f"error updating frame: {e!r}")
                     break
                 next_frame_time += interval
                 sleep_time = next_frame_time - time.monotonic()
@@ -1651,8 +1660,7 @@ class ImageServer:
                 else:
                     next_frame_time = time.monotonic()
         except Exception as e:
-            logger_mp.error(f"[Image Server] Failed to update frames for {cam_topic} camera: {e}")
-            self._stop_event.set()
+            self._drop_camera(cam_topic, f"failed to update frames: {e!r}")
 
     def _zmq_pub(self, cam_topic: str, camera: BaseCamera):
         try:
@@ -1660,7 +1668,7 @@ class ImageServer:
             next_frame_time = time.monotonic()
 
             pip = bool(self._cam_config.get(cam_topic, {}).get("pip_source"))
-            while not self._stop_event.is_set():
+            while self._camera_running(cam_topic):
                 jpeg_bytes = camera.get_jpeg_bytes()
                 if jpeg_bytes is not None and pip:
                     # picture-in-picture for the zmq stream too (decode, overlay, re-encode)
@@ -1672,8 +1680,7 @@ class ImageServer:
                 if jpeg_bytes is not None:
                     self._zmq_publisher_manager.publish(jpeg_bytes, camera.get_zmq_port())
                 else:
-                    logger_mp.warning(f"[Image Server] {cam_topic} returned no frame.")
-                    self._stop_event.set()
+                    self._drop_camera(cam_topic, "returned no frame")
                     break
 
                 next_frame_time += interval
@@ -1683,8 +1690,7 @@ class ImageServer:
                 else:
                     next_frame_time = time.monotonic()
         except Exception as e:
-            logger_mp.error(f"[Image Server] Failed to publish zmq frame from {cam_topic} camera.")
-            self._stop_event.set()
+            self._drop_camera(cam_topic, f"failed to publish zmq frame: {e!r}")
     
     def _latest_bgr(self, camera: BaseCamera):
         """Latest BGR frame of any camera, from its webrtc buffer or by decoding its zmq jpeg."""
@@ -1728,7 +1734,7 @@ class ImageServer:
             interval = 1.0 / camera.get_fps()
             webrtc_codec = camera.get_webrtc_codec()
             next_frame_time = time.monotonic()
-            while not self._stop_event.is_set():
+            while self._camera_running(cam_topic):
                 bgr_frame = camera.get_bgr_frame()
                 if bgr_frame is not None:
                     bgr_frame = self._overlay_pip(cam_topic, bgr_frame)
@@ -1736,8 +1742,7 @@ class ImageServer:
                 if bgr_frame is not None:
                     self._webrtc_publisher_manager.publish(bgr_frame, camera.get_webrtc_port(), codec_pref=webrtc_codec)
                 else:
-                    logger_mp.info(f"[Image Server] {cam_topic} returned no frame.")
-                    self._stop_event.set()
+                    self._drop_camera(cam_topic, "returned no frame")
                     break
 
                 next_frame_time += interval
@@ -1747,8 +1752,7 @@ class ImageServer:
                 else:
                     next_frame_time = time.monotonic()
         except Exception as e:
-            logger_mp.error(f"[Image Server] Failed to publish rtc frame from {cam_topic} camera.")
-            self._stop_event.set()
+            self._drop_camera(cam_topic, f"failed to publish rtc frame: {e!r}")
 
     def _clean_up(self):
         self._responser.stop()
@@ -1777,20 +1781,46 @@ class ImageServer:
     # --------------------------------------------------------
     # public api
     # --------------------------------------------------------
-    def start(self):
+    def _camera_running(self, cam_topic: str) -> bool:
+        failed = self._failed.get(cam_topic)
+        return not self._stop_event.is_set() and not (failed is not None and failed.is_set())
+
+    def _drop_camera(self, cam_topic: str, reason: str) -> None:
+        """Stop serving one camera; stop the server only when none is left."""
+        with self._failed_lock:
+            failed = self._failed.setdefault(cam_topic, threading.Event())
+            if failed.is_set():
+                return
+            failed.set()
+            left = [t for t, cam in self._cameras.items()
+                    if cam is not None and not self._failed.get(t, threading.Event()).is_set()]
+        logger_mp.error(f"[Image Server] {cam_topic} unavailable ({reason}); continuing without it.")
+        # One plain line the Robot Hub launcher can match (rich logging may wrap lines).
+        print(f"CAMERA_UNAVAILABLE {cam_topic}: {reason}", flush=True)
+        if not left:
+            logger_mp.error("[Image Server] No camera left; stopping.")
+            self._stop_event.set()
+
+    def start(self) -> bool:
+        """Start every camera that initialised. Returns False when none can serve."""
+        for camera_topic in self._cameras:
+            self._failed.setdefault(camera_topic, threading.Event())
         for camera_topic, camera in self._cameras.items():
             if camera is None:
-                logger_mp.error(f"[Image Server] Camera {camera_topic} failed to initialize previously, cannot start.")
-                self._stop_event.set()
-                self._clean_up()
-                return
+                self._drop_camera(camera_topic, "not found or failed to initialise")
+                continue
             t = threading.Thread(target=self._update_frames, args=(camera_topic, camera), daemon=True)
             t.start()
             self._publisher_threads.append(t)
+        if self._stop_event.is_set():
+            self._clean_up()
+            return False
         if self._isaacsim_enable:
             time.sleep(2.0)  # wait a bit for IsaacSim shared memory to be ready
 
         for camera_topic, camera in self._cameras.items():
+            if not self._camera_running(camera_topic):
+                continue
             # Use longer timeout for IsaacSim cameras since they need to wait for shared memory data
             if self._isaacsim_enable:
                 timeout = 15.0
@@ -1798,12 +1828,16 @@ class ImageServer:
                 timeout = 5.0
             ready = camera.wait_until_ready(timeout=timeout)
             if not ready:
-                logger_mp.error(f"[Image Server] {camera_topic} ready timeout after {timeout}s.")
-                self._stop_event.set()
-                self._clean_up()
+                self._drop_camera(camera_topic, f"ready timeout after {timeout}s")
+                continue
             logger_mp.info(f"[Image Server] {camera_topic} is ready.")
-        
+        if self._stop_event.is_set():
+            self._clean_up()
+            return False
+
         for camera_topic, camera in self._cameras.items():
+            if not self._camera_running(camera_topic):
+                continue
             if camera.enable_webrtc():
                 t = threading.Thread(target=self._webrtc_pub, args=(camera_topic, camera), daemon=True)
                 t.start()
@@ -1813,6 +1847,7 @@ class ImageServer:
                 t = threading.Thread(target=self._zmq_pub, args=(camera_topic, camera), daemon=True)
                 t.start()
                 self._publisher_threads.append(t)
+        return True
 
     def wait(self):
         self._stop_event.wait()
@@ -1901,7 +1936,11 @@ def main():
 
     # start image server
     server = ImageServer(cam_config, realsense_enable=args.rs, camera_finder_verbose=False)
-    server.start()
+    if not server.start():
+        # Robot Hub waits for "Running..."; never print it when nothing can be served.
+        logger_mp.error("[Image Server] No camera could be started; exiting.")
+        time.sleep(0.5)
+        os.killpg(os.getpgrp(), 9)
 
     # graceful shutdown handling
     signal.signal(signal.SIGINT, functools.partial(signal_handler, server))

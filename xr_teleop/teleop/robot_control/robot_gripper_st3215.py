@@ -22,6 +22,7 @@ logger_mp = logging_mp.getLogger(__name__)
 TAKEOVER_DELTA = 1.0   # trigger travel (of 0..10, i.e. 10%) that hands a web-commanded gripper back to the Quest
 HOLD_RELEASE = 30      # steps more open than the grip point needed to leave a load-limit hold
 GOAL_DEADBAND = 10     # steps; smaller goal changes are not resent
+LOG_INTERVAL_S = 5.0   # per gripper; trigger logs would otherwise push camera errors out of the Robot Hub log
 
 
 class _Gripper:
@@ -188,7 +189,7 @@ class ST3215_Gripper_Controller:
             if gripper.last_goal is None or abs(goal - gripper.last_goal) > GOAL_DEADBAND:
                 self._send_goal(gripper, goal)
                 gripper.last_goal = goal
-                if time.time() - gripper.last_log > 0.5:
+                if time.time() - gripper.last_log > LOG_INTERVAL_S:
                     gripper.last_log = time.time()
                     source = "web" if web_goal is not None else f"trigger {value:4.1f}"
                     logger_mp.info(f"[ST3215] {gripper.side}: {source} -> goal {int(goal)} "

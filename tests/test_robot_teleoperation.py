@@ -100,6 +100,7 @@ class TeleoperationLifecycleTests(unittest.TestCase):
         self.second_gripper_ok = True
         self.checked_ids = []
         self.camera_ready = True
+        self.camera_script = None
         self.use_ros2 = False
         py = sys.executable
         test = self
@@ -111,6 +112,8 @@ class TeleoperationLifecycleTests(unittest.TestCase):
             return [py, "-c", f"import sys; print('pos 690'); sys.exit({0 if ok else 1})"]
 
         def camera_cmd(_config):
+            if test.camera_script:
+                return [py, "-c", test.camera_script]
             text = "Running..." if test.camera_ready else "no camera"
             return [py, "-c", f"import time; print({text!r}, flush=True); time.sleep(60)"]
 
@@ -203,6 +206,27 @@ class TeleoperationLifecycleTests(unittest.TestCase):
         self.assertTrue(wait_for(lambda: self.service.status()["phase"] == "starting_camera"))
         with self.assertRaisesRegex(TeleoperationStateError, "Try again shortly"):
             self.service.gripper("right", "open")
+
+    def test_missing_gripper_camera_is_reported_and_session_continues(self):
+        self.camera_script = ("import time; print('CAMERA_UNAVAILABLE right_wrist_camera: not found', flush=True); "
+                              "print('Running...', flush=True); time.sleep(60)")
+        self.service.start("controller")
+        self.assertTrue(wait_for(lambda: self.service.status()["phase"] == "ready"))
+        status = self.service.status()
+        self.assertTrue(status["camera_running"])
+        self.assertEqual(status["camera_warning"], "Camera right_wrist_camera: not found.")
+
+    def test_camera_server_exit_during_session_is_reported(self):
+        self.camera_script = "import time; print('Running...', flush=True); time.sleep(1.5)"
+        self.service.start("controller")
+        self.assertTrue(wait_for(lambda: self.service.status()["phase"] == "ready"))
+        self.assertTrue(wait_for(lambda: self.service.status()["camera_warning"]))
+        status = self.service.status()
+        self.assertIn("Camera server stopped", status["camera_warning"])
+        self.assertTrue(status["running"])
+        self.service.stop()
+        self.assertTrue(wait_for(lambda: not self.service.status()["running"], 20))
+        self.assertIsNone(self.service.status()["camera_warning"])
 
     def test_camera_not_ready_times_out(self):
         self.camera_ready = False

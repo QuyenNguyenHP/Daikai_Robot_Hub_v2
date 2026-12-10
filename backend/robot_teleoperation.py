@@ -264,6 +264,7 @@ class RobotTeleoperationService:
     GRIPPER_TIMEOUT_S = 10.0
     CAMERA_TIMEOUT_S = 15.0
     CAMERA_READY_TEXT = "Running..."
+    CAMERA_UNAVAILABLE_TEXT = "CAMERA_UNAVAILABLE"
     STOP_GRACE_S = 15.0  # arms go home and arm_sdk is released before exit
     IPC_TIMEOUT_S = 120.0  # controller init (head/waist pose, IK warm-up)
     IPC_DATA = "ipc://@xr_teleoperate_data.ipc"
@@ -279,7 +280,7 @@ class RobotTeleoperationService:
         self._ros2_acquired = False
         self._ros2_started = False
         self._lock = threading.Lock()
-        self._output: _typing38.Deque[str] = deque(maxlen=120)
+        self._output: _typing38.Deque[str] = deque(maxlen=300)
         self._process: Optional[subprocess.Popen] = None
         self._camera: Optional[subprocess.Popen] = None
         self._camera_ready = threading.Event()
@@ -294,6 +295,7 @@ class RobotTeleoperationService:
         self._exit_code: Optional[int] = None
         self._stop_requested_at: Optional[float] = None
         self._gripper_warning: Optional[str] = None
+        self._camera_warnings: List[str] = []
 
     # ----- status -------------------------------------------------------
     @staticmethod
@@ -323,6 +325,7 @@ class RobotTeleoperationService:
                 "tracking": running and self._tracking,
                 "stopping": self._phase == "stopping",
                 "gripper_warning": self._gripper_warning if running else None,
+                "camera_warning": " ".join(self._camera_warnings) if running and self._camera_warnings else None,
                 "config": None if config is None else {
                     "arm": "R1_A5",
                     "end_effector": "ST3215 " + ", ".join(
@@ -385,7 +388,23 @@ class RobotTeleoperationService:
             line = line.rstrip()
             if prefix == "camera" and self.CAMERA_READY_TEXT in line:
                 self._camera_ready.set()
+            if prefix == "camera" and line.startswith(self.CAMERA_UNAVAILABLE_TEXT):
+                # e.g. "CAMERA_UNAVAILABLE right_wrist_camera: not found or failed to initialise"
+                self._camera_warning(f"Camera {line[len(self.CAMERA_UNAVAILABLE_TEXT):].strip()}.")
             self._log(f"[{prefix}] {line}")
+        if prefix == "camera" and self._camera_ready.is_set():
+            code = process.wait()
+            with self._lock:
+                unexpected = self._active() and not self._cancel.is_set()
+            if unexpected:
+                self._log(f"[hub] Camera server stopped (code {code}): the headset gets no camera image.")
+                self._camera_warning("Camera server stopped: the headset gets no camera image. "
+                                     "Stop and launch teleoperation again.")
+
+    def _camera_warning(self, text: str) -> None:
+        with self._lock:
+            if text not in self._camera_warnings:
+                self._camera_warnings.append(text)
 
     def _spawn(self, command: List[str], cwd: str, prefix: str,
                env: Optional[Dict[str, str]] = None) -> subprocess.Popen:
@@ -456,6 +475,7 @@ class RobotTeleoperationService:
             self._cancel.clear()
             self._stop_requested_at = None
             self._gripper_warning = None
+            self._camera_warnings = []
             self._phase = "checking_gripper"
 
         threading.Thread(

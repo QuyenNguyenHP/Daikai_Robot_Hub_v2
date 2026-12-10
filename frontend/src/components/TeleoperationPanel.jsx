@@ -207,6 +207,7 @@ export function TeleoperationPanel() {
       </div>
       {modeError && <p className="mode-detail teleoperation-mode-error">{modeError}</p>}
       {status.gripper_warning && <p className="mode-detail teleoperation-mode-error" role="status">{status.gripper_warning}</p>}
+      {status.camera_warning && <p className="mode-detail teleoperation-mode-error" role="status">{status.camera_warning}</p>}
 
       {notification && (
         <div className={`teleoperation-notification ${notification.type}`} role="status">
