@@ -53,7 +53,9 @@ from backend.robot_services import (
 from backend.robot_teleoperation import (
     RobotTeleoperationService,
     TeleoperationError,
+    TeleoperationRequestError,
     TeleoperationStateError,
+    validate_xr_cameras,
 )
 from backend.video_streaming import (
     VideoStreamingError,
@@ -245,6 +247,8 @@ class ServiceSwitchRequest(BaseModel):
 
 class TeleoperationStartRequest(BaseModel):
     input_mode: Literal["controller"] = "controller"
+    # Quest view, left to right: one or two of "d415", "gripper", "robot". None: D415 + gripper.
+    cameras: _typing38.Optional[_typing38.List[str]] = None
 
 
 @app.get("/api/health")
@@ -406,6 +410,7 @@ def start_teleoperation(
     request: Request, payload: TeleoperationStartRequest
 ) -> _typing38.Dict[str, object]:
     try:
+        validate_xr_cameras(payload.cameras)
         with motion_start_lock(request):
             if gesture_running(request) or robot_auto_walk(request).status()['running']:
                 raise TeleoperationStateError('Stop gesture control and autonomous walking before teleoperation.')
@@ -415,7 +420,9 @@ def start_teleoperation(
                     "Teleoperation can only launch when the robot is in locomotion mode 811; "
                     f"current mode is {mode.get('display', 'unknown')}."
                 )
-            return robot_teleoperation(request).start(payload.input_mode)
+            return robot_teleoperation(request).start(payload.input_mode, payload.cameras)
+    except TeleoperationRequestError as error:
+        raise HTTPException(status_code=400, detail=str(error)) from error
     except RobotControlBusyError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except RobotControlError as error:

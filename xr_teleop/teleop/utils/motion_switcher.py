@@ -3,11 +3,15 @@
 
 class R1LocoClientWrapper:
     """Velocity commands for Unitree R1 locomotion (sport service, R1 LocoClient)."""
-    # Max speeds match the Robot Hub web buttons (backend/robot_control.py:
-    # 0.5 m/s forward/back, 0.4 m/s sideways); turning is 0.9 rad/s.
-    MAX_VX, MAX_VY, MAX_VYAW, DEADZONE = 0.5, 0.4, 0.9, 0.12
+    # Defaults match the Robot Hub Console buttons (backend/robot_control.py:
+    # LINEAR_SPEED, LATERAL_SPEED, TURN_SPEED_RAD_S). Robot Hub passes those
+    # values on the command line, so the Console settings stay the source.
+    MAX_VX, MAX_VY, MAX_VYAW, DEADZONE = 0.5, 0.4, 1.0, 0.12
 
     def __init__(self, max_vx=MAX_VX, max_vy=MAX_VY, max_vyaw=MAX_VYAW, deadzone=DEADZONE):
+        for name, value in (("max_vx", max_vx), ("max_vy", max_vy), ("max_vyaw", max_vyaw)):
+            if not 0.0 < value <= 2.0:
+                raise ValueError(f"{name} must be > 0 and <= 2.0, got {value}")
         from unitree_sdk2py.r1.loco.r1_loco_client import LocoClient as R1LocoClient
         self.client = R1LocoClient()
         self.client.SetTimeout(0.05)

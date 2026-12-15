@@ -1,7 +1,9 @@
 """Feetech ST3215 grippers (left and/or right) on one serial bus adapter.
 
 Reuses the STS protocol class and the per-servo CALIBRATION from reference_script/gripper.py.
-The XR input value follows televuer's convention: 10.0 = released/open, 0.0 = fully pressed/closed.
+The XR input value follows televuer's convention: 10.0 = trigger released, 0.0 = fully pressed.
+With trigger_opens (the default) a released trigger closes the gripper and pulling it
+opens the gripper in proportion; trigger_opens=False restores released = open.
 
 One thread owns the serial port and drives every gripper, so Quest triggers and
 Robot Hub web commands never write the bus at the same time. A web command
@@ -50,11 +52,14 @@ class ST3215_Gripper_Controller:
     def __init__(self, left_gripper_value_in, right_gripper_value_in, dual_gripper_data_lock=None,
                  dual_gripper_state_out=None, dual_gripper_action_out=None,
                  grippers=None, port="/dev/ttyACM0", baud=1_000_000,
-                 input_range=(0.0, 10.0), fps=30.0, simulation_mode=False, xr_motion_data_ready_in=None):
+                 input_range=(0.0, 10.0), fps=30.0, simulation_mode=False, xr_motion_data_ready_in=None,
+                 trigger_opens=True):
         """
         grippers: {"left": servo_id, "right": servo_id}; each side follows that XR controller's trigger.
             A gripper that does not answer at start-up is left out with a warning; at least one must answer.
-        input_range: XR value mapped to [closed, open]. Controller trigger: (0, 10).
+        input_range: XR value range (pressed, released). Controller trigger: (0, 10).
+        trigger_opens: True = released trigger closes the gripper, pulling it opens;
+            False = released trigger opens the gripper, pulling it closes.
         State/action outputs are normalized 0.0 (closed) .. 1.0 (open): index 0 left, 1 right.
         """
         logger_mp.info("Initialize ST3215_Gripper_Controller...")
@@ -64,6 +69,7 @@ class ST3215_Gripper_Controller:
         self.state_out = dual_gripper_state_out
         self.action_out = dual_gripper_action_out
         self.input_range = input_range
+        self.trigger_opens = trigger_opens
         self.fps = fps
         self.simulation_mode = simulation_mode
         self.xr_ready_in = xr_motion_data_ready_in
@@ -168,7 +174,10 @@ class ST3215_Gripper_Controller:
         if web_goal is not None:
             goal = web_goal
         elif ready:
-            goal = np.interp(value, self.input_range, [gripper.close_pos, gripper.open_pos])
+            # value: input_range[0] = trigger fully pressed, input_range[1] = released
+            targets = ([gripper.open_pos, gripper.close_pos] if self.trigger_opens
+                       else [gripper.close_pos, gripper.open_pos])
+            goal = np.interp(value, self.input_range, targets)
         else:
             goal = gripper.current_pos
 

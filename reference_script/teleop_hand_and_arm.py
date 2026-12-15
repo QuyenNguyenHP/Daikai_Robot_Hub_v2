@@ -2,7 +2,7 @@
 
 Launched by backend/robot_teleoperation.py (cwd: xr_teleop/teleop). Fixed setup:
   * R1_A5 arms, custom ST3215 grippers on one serial bus (right; optional
-    left), each closed by the trigger on that side, Quest controllers, immersive view
+    left), each closed at rest and opened by pulling the trigger on that side, Quest controllers, immersive view
     (D415 head camera + gripper camera side by side, from the teleimager server);
   * locomotion mode: the robot keeps the Unitree balance controller.
     WALK: left stick moves, right stick turns. X toggles MANIPULATION (robot
@@ -89,6 +89,15 @@ if __name__ == '__main__':
                         help='ST3215 servo id of a gripper on the other arm (same serial bus); omit for one gripper')
     parser.add_argument('--img-server-ip', type=str, required=True, help='IP of the teleimager server and of the Quest web page')
     parser.add_argument('--network-interface', type=str, required=True, help='network interface to the robot, e.g. enp4s0')
+    parser.add_argument('--xr-cameras', type=str, default=None,
+                        help='comma-separated camera topics shown in the headset, left to right (1 or 2), '
+                             'e.g. head_camera,right_wrist_camera. Default: head camera + gripper camera')
+    parser.add_argument('--max-vx', type=float, default=R1LocoClientWrapper.MAX_VX,
+                        help='forward/back speed in m/s at full left-stick travel (Robot Hub passes the Console value)')
+    parser.add_argument('--max-vy', type=float, default=R1LocoClientWrapper.MAX_VY,
+                        help='sideways speed in m/s at full left-stick travel (Robot Hub passes the Console value)')
+    parser.add_argument('--max-vyaw', type=float, default=R1LocoClientWrapper.MAX_VYAW,
+                        help='turn speed in rad/s at full right-stick travel (Robot Hub passes the Console value)')
     parser.add_argument('--head-pose', type=float, nargs=2, default=None, metavar=('PITCH', 'YAW'),
                         help='head pose in rad held in MANIPULATION: motor 29 (pitch), motor 30 (yaw). Default: zero')
     args = parser.parse_args()
@@ -101,48 +110,55 @@ if __name__ == '__main__':
         ipc_server = IPC_Server(on_press=on_press, get_state=get_state, on_request=on_request)
         ipc_server.start()
 
-        # cameras: the head image (plus the gripper camera, side by side) is sent to the headset
+        # cameras: the topics chosen in Robot Hub are sent to the headset, one full view or two side by side
         img_client = ImageClient(host=args.img_server_ip, request_bgr=True)
         camera_config = img_client.get_cam_config()
         logger_mp.debug(f"Camera config: {camera_config}")
-        head_cfg = camera_config['head_camera']
-        xr_need_local_img = head_cfg['enable_zmq'] and not head_cfg['enable_webrtc']
-        wrist_topic = f"{args.gripper_side}_wrist_camera"
-        xr_side_by_side = (xr_need_local_img and not head_cfg['binocular']
-                           and camera_config.get(wrist_topic, {}).get('enable_zmq', False))
-        xr_img_shape = SIDE_BY_SIDE_SHAPE if xr_side_by_side else head_cfg['image_shape']
-
-        def get_wrist_frame():
-            return img_client.get_right_wrist_frame() if args.gripper_side == 'right' else img_client.get_left_wrist_frame()
+        xr_topics = (args.xr_cameras.split(',') if args.xr_cameras
+                     else ['head_camera', f"{args.gripper_side}_wrist_camera"])
+        xr_topics = [t for t in xr_topics if camera_config.get(t, {}).get('enable_zmq', False)][:2]
+        if not xr_topics:
+            raise RuntimeError(f"None of the selected cameras ({args.xr_cameras}) is served by the image server.")
+        logger_mp.info(f"Headset view: {' | '.join(xr_topics)}")
+        XR_LABELS = {'head_camera': 'HEAD D415', 'robot_camera': 'ROBOT CAMERA',
+                     'left_wrist_camera': 'GRIPPER', 'right_wrist_camera': 'GRIPPER'}
+        xr_need_local_img = True
+        xr_binocular = len(xr_topics) == 1 and bool(camera_config[xr_topics[0]].get('binocular', False))
+        xr_img_shape = SIDE_BY_SIDE_SHAPE if len(xr_topics) == 2 else camera_config[xr_topics[0]]['image_shape']
 
         def show_in_xr():
-            head_img = img_client.get_head_frame()
-            if head_img.bgr is None:
+            frames = [img_client.get_frame(t) for t in xr_topics]
+            images = [f.bgr if f is not None else None for f in frames]
+            if all(img is None for img in images):
                 return
-            if xr_side_by_side:
-                wrist_img = get_wrist_frame()
-                tv_wrapper.render_to_xr(compose_side_by_side(head_img.bgr, wrist_img.bgr if wrist_img is not None else None))
-            else:
-                tv_wrapper.render_to_xr(head_img.bgr)
+            if len(images) == 2:
+                tv_wrapper.render_to_xr(compose_side_by_side(images[0], images[1],
+                                                             XR_LABELS.get(xr_topics[0], xr_topics[0]),
+                                                             XR_LABELS.get(xr_topics[1], xr_topics[1])))
+            elif images[0] is not None:
+                tv_wrapper.render_to_xr(images[0])
 
         # televuer: controller poses from the Quest, camera image to the Quest
         tv_wrapper = TeleVuerWrapper(use_hand_tracking=False,
-                                     binocular=head_cfg['binocular'],
+                                     binocular=xr_binocular,
                                      img_shape=xr_img_shape,
                                      display_mode='immersive',
-                                     zmq=head_cfg['enable_zmq'],
-                                     webrtc=head_cfg['enable_webrtc'],
-                                     webrtc_url=f"https://{args.img_server_ip}:{head_cfg['webrtc_port']}/offer",
+                                     zmq=True,
+                                     webrtc=False,
+                                     webrtc_url=None,
                                      arm_reference_mode="head_yaw")
 
-        loco_wrapper = R1LocoClientWrapper()
+        loco_wrapper = R1LocoClientWrapper(max_vx=args.max_vx, max_vy=args.max_vy, max_vyaw=args.max_vyaw)
+        logger_mp.info(f"Locomotion max speed: {args.max_vx} m/s forward/back, {args.max_vy} m/s sideways, "
+                       f"{args.max_vyaw} rad/s turn")
         xr_motion_data_ready = Value('b', False, lock=True)  # whether XR controller data has arrived
 
         arm_ik = R1_A5_ArmIK()
         arm_ctrl = R1_A5_ArmController(motion_mode=True, head_target_q=args.head_pose)
 
         # grippers: each Quest trigger 0..10 -> the ST3215 on that arm
-        left_gripper_value = Value('d', 10.0, lock=True)   # 10 = open
+        # (10 = trigger released = gripper closed; pulling the trigger opens it)
+        left_gripper_value = Value('d', 10.0, lock=True)
         right_gripper_value = Value('d', 10.0, lock=True)
         dual_gripper_data_lock = Lock()
         dual_gripper_state_array = Array('d', 2, lock=False)
@@ -153,7 +169,8 @@ if __name__ == '__main__':
         gripper_ctrl = ST3215_Gripper_Controller(left_gripper_value, right_gripper_value, dual_gripper_data_lock,
                                                  dual_gripper_state_array, dual_gripper_action_array,
                                                  grippers=grippers, port=args.gripper_port,
-                                                 input_range=(0.0, 10.0), xr_motion_data_ready_in=xr_motion_data_ready)
+                                                 input_range=(0.0, 10.0), trigger_opens=True,
+                                                 xr_motion_data_ready_in=xr_motion_data_ready)
         GRIPPER_CTRL = gripper_ctrl
 
         logger_mp.info("----------------------------------------------------------------")

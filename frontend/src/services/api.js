@@ -101,11 +101,11 @@ export function switchRobotService(name, enabled) {
 
 export const getTeleoperationStatus = () => request('/api/robot/teleoperation/status')
 
-export function startTeleoperation(inputMode) {
+export function startTeleoperation(inputMode, cameras) {
   return request('/api/robot/teleoperation/start', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ input_mode: inputMode }),
+    body: JSON.stringify({ input_mode: inputMode, cameras }),
   })
 }
 

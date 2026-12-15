@@ -53,6 +53,8 @@ CONFIG_PATH = os.path.join(
     "..", "..", "cam_config_server.yaml"
 )
 CONFIG_PATH = os.path.normpath(CONFIG_PATH)
+# Robot Hub writes a per-session copy (only the cameras chosen for the Quest view enabled).
+CONFIG_PATH = os.environ.get("TELEIMAGER_CONFIG") or CONFIG_PATH
 
 # ========================================================
 # certificate and key paths

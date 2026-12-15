@@ -11,9 +11,12 @@ the motion-start lock are never held for the camera warm-up:
 
 1. ``gripper.py status`` checks that the ST3215 servos answer: the right gripper
    (ID 6) is required; the left gripper (ID 4) is used only if it answers.
-2. ``python -m teleimager.image_server --rs`` serves the D415 head camera and gripper camera.
+2. ``python -m teleimager.image_server`` serves the cameras chosen for the Quest
+   view (one or two of: D415 head camera, gripper camera, R1 built-in camera),
+   from a per-session copy of ``cam_config_server.yaml``.
 3. ``reference_script/teleop_hand_and_arm.py`` streams them to the Quest
-   (immersive, side by side) and waits for CMD_START from the web UI.
+   (immersive; two cameras side by side in the order chosen) and waits for
+   CMD_START from the web UI.
 """
 
 from __future__ import annotations
@@ -35,6 +38,11 @@ from typing import Dict, List, Literal, Optional
 
 
 InputMode = Literal["hand", "controller"]
+
+# Quest view choices -> camera topic in cam_config_server.yaml ("gripper" follows the gripper side).
+XR_CAMERAS = ("d415", "gripper", "robot")
+DEFAULT_XR_CAMERAS = ("d415", "gripper")
+XR_CAMERA_LABELS = {"d415": "D415 head camera", "gripper": "Gripper camera", "robot": "R1 built-in camera"}
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -84,6 +92,23 @@ def _wireless_interface_with_ipv4(default: str) -> str:
     return default
 
 
+class TeleoperationRequestError(TeleoperationError):
+    """The request itself is invalid (HTTP 400)."""
+
+
+def validate_xr_cameras(cameras: Optional[_typing38.Sequence[str]]) -> List[str]:
+    """One or two different cameras from XR_CAMERAS, in the order chosen (left to right)."""
+    chosen = list(DEFAULT_XR_CAMERAS) if cameras is None else [str(c) for c in cameras]
+    if not 1 <= len(chosen) <= 2:
+        raise TeleoperationRequestError("Choose one or two cameras for the Quest view.")
+    if len(set(chosen)) != len(chosen):
+        raise TeleoperationRequestError("Choose each camera only once for the Quest view.")
+    unknown = [c for c in chosen if c not in XR_CAMERAS]
+    if unknown:
+        raise TeleoperationRequestError(f"Unknown camera {unknown[0]!r}; choose from {', '.join(XR_CAMERAS)}.")
+    return chosen
+
+
 class TeleoperationConfig:
     """Launcher settings. Each value can be overridden by an environment
     variable; otherwise it is detected so the same code runs on the Jetson
@@ -122,6 +147,8 @@ class TeleoperationConfig:
         second_id = _env("XR_TELEOP_SECOND_GRIPPER_ID", "4")
         self.second_gripper_id: Optional[str] = None if second_id.lower() in {"off", "none"} else second_id
         self.second_gripper_available = False  # set by the launch-time status check
+        self.xr_cameras: List[str] = list(DEFAULT_XR_CAMERAS)  # Quest view, left to right
+        self.session_camera_config_path: Optional[str] = None  # written by write_session_camera_config()
         self.script = os.path.join(PROJECT_ROOT, "reference_script", "teleop_hand_and_arm.py")
 
     @property
@@ -149,12 +176,59 @@ class TeleoperationConfig:
     def camera_config_path(self) -> str:
         return os.path.join(self.teleimager_dir, "cam_config_server.yaml")
 
-    def _enabled_camera_types(self) -> Dict[str, str]:
-        """{camera topic: type} for the enabled cameras in cam_config_server.yaml."""
+    def set_xr_cameras(self, cameras: Optional[_typing38.Sequence[str]]) -> None:
+        """Choose the Quest view: one or two different cameras, left to right."""
+        self.xr_cameras = validate_xr_cameras(cameras)
+
+    def camera_topic(self, camera: str) -> str:
+        return {"d415": "head_camera", "gripper": f"{self.gripper_side}_wrist_camera",
+                "robot": "robot_camera"}[camera]
+
+    def xr_camera_topics(self) -> List[str]:
+        return [self.camera_topic(camera) for camera in self.xr_cameras]
+
+    def session_camera_config(self) -> Dict[str, object]:
+        """cam_config_server.yaml with only the chosen cameras enabled (over zmq)."""
+        import yaml
         try:
-            import yaml
             with open(self.camera_config_path) as handle:
                 cameras = yaml.safe_load(handle) or {}
+        except Exception as exc:
+            raise TeleoperationError(f"Camera config could not be read: {exc}") from exc
+        chosen = set(self.xr_camera_topics())
+        missing = sorted(chosen - {t for t, cfg in cameras.items() if isinstance(cfg, dict)})
+        if missing:
+            raise TeleoperationError(f"Camera {missing[0]} is not defined in {self.camera_config_path}.")
+        for topic, cfg in cameras.items():
+            if isinstance(cfg, dict) and "enable_zmq" in cfg:
+                cfg["enable_zmq"] = topic in chosen
+                cfg["enable_webrtc"] = False
+                if cfg.get("pip_source") and cfg["pip_source"] not in chosen:
+                    cfg["pip_source"] = None
+        return cameras
+
+    def write_session_camera_config(self) -> str:
+        import tempfile
+        import yaml
+        cameras = self.session_camera_config()
+        handle, path = tempfile.mkstemp(prefix="robot_hub_teleop_cameras_", suffix=".yaml")
+        with os.fdopen(handle, "w") as out:
+            yaml.safe_dump(cameras, out, sort_keys=False)
+        self.session_camera_config_path = path
+        return path
+
+    def remove_session_camera_config(self) -> None:
+        path, self.session_camera_config_path = self.session_camera_config_path, None
+        if path:
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+    def _enabled_camera_types(self) -> Dict[str, str]:
+        """{camera topic: type} for the cameras this session serves."""
+        try:
+            cameras = self.session_camera_config()
         except Exception:
             return {}
         return {
@@ -241,6 +315,13 @@ class TeleoperationConfig:
             "python -m teleimager.image_server" + (" --rs" if self.uses_realsense_sdk() else "")
         )
 
+    @staticmethod
+    def locomotion_speed_args() -> List[str]:
+        """Quest stick top speeds: the same values as the Console movement buttons."""
+        from backend.robot_control import LATERAL_SPEED, LINEAR_SPEED, TURN_SPEED_RAD_S
+        return [f"--max-vx={LINEAR_SPEED:g}", f"--max-vy={LATERAL_SPEED:g}",
+                f"--max-vyaw={TURN_SPEED_RAD_S:g}"]
+
     def teleop_command(self, xr_ip: str) -> List[str]:
         # R1_A5 + ST3215, controller input, immersive view, locomotion mode and
         # IPC control are fixed in the script itself.
@@ -254,6 +335,8 @@ class TeleoperationConfig:
             "--head-pose", *self.head_pose,
             f"--network-interface={self.network_interface}",
             f"--img-server-ip={xr_ip}",
+            f"--xr-cameras={','.join(self.xr_camera_topics())}",
+            *self.locomotion_speed_args(),
         ]
         return self.shell(" ".join(shlex.quote(arg) for arg in args))
 
@@ -262,7 +345,9 @@ class RobotTeleoperationService:
     """Run one Quest teleoperation session and expose its status."""
 
     GRIPPER_TIMEOUT_S = 10.0
-    CAMERA_TIMEOUT_S = 15.0
+    GRIPPER_ATTEMPTS = 2        # status reads per servo before it counts as missing (read-only)
+    GRIPPER_RETRY_DELAY_S = 0.5
+    CAMERA_TIMEOUT_S = 25.0  # the R1 RTSP camera alone takes about 5-10 s to its first frame
     CAMERA_READY_TEXT = "Running..."
     CAMERA_UNAVAILABLE_TEXT = "CAMERA_UNAVAILABLE"
     STOP_GRACE_S = 15.0  # arms go home and arm_sdk is released before exit
@@ -336,6 +421,7 @@ class RobotTeleoperationService:
                     "network_interface": config.network_interface,
                     "wifi_interface": config.wifi_interface,
                     "head_pose": " ".join(config.head_pose),
+                    "xr_cameras": list(config.xr_cameras),
                 },
             }
 
@@ -444,13 +530,15 @@ class RobotTeleoperationService:
                 continue
 
     # ----- session lifecycle -------------------------------------------
-    def start(self, input_mode: InputMode) -> Dict[str, object]:
+    def start(self, input_mode: InputMode,
+              cameras: Optional[_typing38.Sequence[str]] = None) -> Dict[str, object]:
         if input_mode != "controller":
             # R1 walk/manipulation (--motion) is driven by the Quest controllers:
             # sticks walk, X toggles WALK <-> MANIPULATION, A quits.
             raise TeleoperationError("Locomotion-mode teleoperation requires controller input.")
 
         config = TeleoperationConfig(self._network_interface)
+        config.set_xr_cameras(cameras)
         with self._lock:
             if self._active():
                 raise TeleoperationStateError("Teleoperation is already running.")
@@ -536,7 +624,8 @@ class RobotTeleoperationService:
         finally:
             self._finish_session()
 
-    def _gripper_answers(self, config: TeleoperationConfig, servo_id: str) -> bool:
+    def _gripper_status_once(self, config: TeleoperationConfig, servo_id: str) -> Optional[str]:
+        """Read one servo's status (read-only). Return None when it answers, else the reason."""
         try:
             result = subprocess.run(
                 config.gripper_status_command(servo_id),
@@ -548,18 +637,36 @@ class RobotTeleoperationService:
                 timeout=self.GRIPPER_TIMEOUT_S,
             )
         except subprocess.TimeoutExpired:
-            self._log(f"[hub] Gripper ID {servo_id} status check timed out.")
-            return False
-        for line in result.stdout.splitlines()[-8:]:
+            return f"status check timed out after {self.GRIPPER_TIMEOUT_S:g} s"
+        lines = [line for line in result.stdout.splitlines() if line.strip()]
+        for line in lines[-8:]:
             self._log(f"[gripper] {line}")
-        return result.returncode == 0
+        if result.returncode == 0:
+            return None
+        return f"exit code {result.returncode}: {lines[-1] if lines else 'no output'}"
+
+    def _gripper_failure(self, config: TeleoperationConfig, servo_id: str) -> Optional[str]:
+        """Status-read a servo, once more after a short pause if needed. None = answers."""
+        reason = None
+        for attempt in range(1, self.GRIPPER_ATTEMPTS + 1):
+            if self._cancel.is_set():
+                return reason or "launch cancelled"
+            reason = self._gripper_status_once(config, servo_id)
+            if reason is None:
+                return None
+            self._log(f"[hub] Gripper ID {servo_id} status read {attempt}/{self.GRIPPER_ATTEMPTS} failed: {reason}")
+            if attempt < self.GRIPPER_ATTEMPTS:
+                time.sleep(self.GRIPPER_RETRY_DELAY_S)
+        return reason
 
     def _check_gripper(self, config: TeleoperationConfig) -> None:
         self._log(f"[hub] Checking ST3215 {config.gripper_side} gripper (ID {config.gripper_id}) "
                   f"on {config.gripper_port}...")
-        if not self._gripper_answers(config, config.gripper_id):
+        reason = self._gripper_failure(config, config.gripper_id)
+        if reason is not None:
             raise TeleoperationError(
-                f"Gripper servo not responding on {config.gripper_port} (12 V power?)."
+                f"Gripper servo ID {config.gripper_id} not responding on {config.gripper_port} "
+                f"(12 V power?): {reason}"
             )
         self._log("[hub] Gripper OK.")
         config.second_gripper_available = False
@@ -567,11 +674,12 @@ class RobotTeleoperationService:
             return
         side = config.second_gripper_side
         self._log(f"[hub] Checking ST3215 {side} gripper (ID {config.second_gripper_id})...")
-        if self._gripper_answers(config, config.second_gripper_id):
+        reason = self._gripper_failure(config, config.second_gripper_id)
+        if reason is None:
             config.second_gripper_available = True
             self._log(f"[hub] {side.capitalize()} gripper OK.")
             return
-        warning = (f"The {side} gripper (ID {config.second_gripper_id}) is not responding; "
+        warning = (f"The {side} gripper (ID {config.second_gripper_id}) is not responding ({reason}); "
                    f"teleoperation continues with the {config.gripper_side} gripper only.")
         self._log(f"[hub] {warning}")
         with self._lock:
@@ -630,13 +738,14 @@ class RobotTeleoperationService:
                 self._log(f"[hub] ROS2 camera left running: {exc}")
 
     def _start_camera(self, config: TeleoperationConfig) -> None:
-        env = None
+        env = dict(os.environ, TELEIMAGER_CONFIG=config.write_session_camera_config())
         if config.uses_ros2_camera():
             frame_path = self._attach_ros2_camera()
             if self._cancel.is_set():
                 return
-            env = dict(os.environ, R1_ROS2_FRAME_PATH=frame_path)
-        self._log("[hub] Starting camera server (D415 + gripper camera)...")
+            env["R1_ROS2_FRAME_PATH"] = frame_path
+        names = " | ".join(XR_CAMERA_LABELS[camera] for camera in config.xr_cameras)
+        self._log(f"[hub] Starting camera server for the Quest view: {names}...")
         with self._lock:
             if self._cancel.is_set():
                 return
@@ -653,7 +762,7 @@ class RobotTeleoperationService:
                 raise TeleoperationError(
                     f"Camera server exited with code {camera.returncode}; see the log."
                 )
-        raise TeleoperationError("Camera server did not report ready within 15 s.")
+        raise TeleoperationError(f"Camera server did not report ready within {self.CAMERA_TIMEOUT_S:.0f} s.")
 
     def _wait_for_ipc(self, process: subprocess.Popen) -> None:
         """Wait until the teleop IPC server answers, without sending a command."""
@@ -699,6 +808,10 @@ class RobotTeleoperationService:
         self._terminate(process, signal.SIGINT, 12.0)
         self._terminate(camera, signal.SIGINT, 5.0)
         self._detach_ros2_camera()
+        with self._lock:
+            config = self._config
+        if config is not None:
+            config.remove_session_camera_config()
         with self._lock:
             if process is not None and process.poll() is not None:
                 self._exit_code = process.returncode

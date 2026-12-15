@@ -9,6 +9,15 @@ import {
 } from '../services/api'
 
 
+// Quest view choices. The headset shows one camera full size, or two side by side
+// in the order they were selected (first = left).
+const XR_CAMERAS = [
+  ['d415', 'D415 head camera', 'RealSense on the head, from ROS2'],
+  ['gripper', 'Gripper camera', 'USB camera on the gripper'],
+  ['robot', 'R1 built-in camera', "Robot's own head camera (RTSP)"],
+]
+const XR_CAMERA_NAMES = Object.fromEntries(XR_CAMERAS.map(([id, name]) => [id, name]))
+
 export function TeleoperationPanel() {
   const [status, setStatus] = useState({ running: false, output: [] })
   const [busy, setBusy] = useState(false)
@@ -16,6 +25,7 @@ export function TeleoperationPanel() {
   const [notification, setNotification] = useState(null)
   const [mode, setMode] = useState(null)
   const [modeError, setModeError] = useState('')
+  const [xrCameras, setXrCameras] = useState(['d415', 'gripper'])
   const mounted = useRef(true)
   const questHost = window.location.hostname
   const questUrl = status.quest_url || `https://${questHost}:8012/?ws=wss://${questHost}:8012`
@@ -96,11 +106,11 @@ export function TeleoperationPanel() {
     setBusy(true)
     setError('')
     try {
-      const result = await startTeleoperation('controller')
+      const result = await startTeleoperation('controller', xrCameras)
       setStatus(result)
       setNotification({
         type: 'started',
-        message: 'Session starting: gripper check, camera server, then XR.',
+        message: `Session starting: gripper check, camera server (${xrCameras.map((id) => XR_CAMERA_NAMES[id]).join(' | ')}), then XR.`,
       })
     } catch (requestError) {
       setError(requestError.message)
@@ -163,6 +173,11 @@ export function TeleoperationPanel() {
   }
 
   const launchReady = mode?.fsm_id === 811 && !mode?.stale && !modeError
+  const shownCameras = status.running ? (status.config?.xr_cameras || []) : xrCameras
+  const toggleCamera = (id) => setXrCameras((current) => (
+    current.includes(id) ? current.filter((item) => item !== id)
+      : current.length < 2 ? [...current, id] : current
+  ))
 
   return (
     <section className="panel teleoperation-panel">
@@ -185,8 +200,8 @@ export function TeleoperationPanel() {
       </div>
 
       <p className="teleoperation-warning">
-        Quest 3 · R1_A5 arms + ST3215 grippers (left ID 4, right ID 6) · D415 head camera and
-        gripper camera side by side. Each trigger closes the gripper on its side; the gripper
+        Quest 3 · R1_A5 arms + ST3215 grippers (left ID 4, right ID 6) · the cameras chosen
+        under Quest view. Each trigger closes the gripper on its side; the gripper
         panel below can also move a gripper until its trigger moves again. Locomotion mode: the robot keeps its balance controller (no debug
         mode). WALK: left stick moves, right stick turns. X toggles MANIPULATION: the robot
         stops, the arms follow the controllers and the head moves to its fixed pose.
@@ -230,6 +245,39 @@ export function TeleoperationPanel() {
         </div>
       )}
 
+      <fieldset className="xr-camera-picker" disabled={status.running || busy}>
+        <legend>
+          <span>QUEST VIEW</span>
+          <small>
+            {status.running
+              ? 'Cameras in this session. Stop teleoperation to change them.'
+              : 'Select one or two cameras. With two, the first selected is shown on the left.'}
+          </small>
+        </legend>
+        <div className="xr-camera-options">
+          {XR_CAMERAS.map(([id, name, detail]) => {
+            const position = shownCameras.indexOf(id)
+            const selected = position >= 0
+            const full = !selected && shownCameras.length >= 2
+            return (
+              <button
+                type="button"
+                key={id}
+                className={`xr-camera-option ${selected ? 'selected' : ''}`}
+                aria-pressed={selected}
+                disabled={full}
+                title={full ? 'Two cameras are already selected. Deselect one first.' : undefined}
+                onClick={() => toggleCamera(id)}
+              >
+                <b>{selected ? (shownCameras.length === 2 ? (position === 0 ? 'LEFT' : 'RIGHT') : 'FULL') : ''}</b>
+                <strong>{name}</strong>
+                <small>{detail}</small>
+              </button>
+            )
+          })}
+        </div>
+      </fieldset>
+
       <div className="teleoperation-controls">
         <label>
           <span>Input mode</span>
@@ -239,7 +287,7 @@ export function TeleoperationPanel() {
         </label>
         <div className="teleoperation-config">
           <span>R1_A5 · {status.config?.end_effector || 'ST3215 grippers'} · {status.config?.network_interface || 'robot interface'}</span>
-          <span>Immersive · D415 + gripper camera · Motion on{status.config?.head_pose ? ` · head ${status.config.head_pose} rad` : ''}</span>
+          <span>Immersive · {shownCameras.length ? shownCameras.map((id) => XR_CAMERA_NAMES[id]).join(' | ') : 'no camera selected'} · Motion on{status.config?.head_pose ? ` · head ${status.config.head_pose} rad` : ''}</span>
         </div>
         {status.running ? (
           <div className="teleoperation-actions">
@@ -251,9 +299,10 @@ export function TeleoperationPanel() {
         ) : (
           <button
             className="button primary"
-            disabled={busy || !launchReady}
+            disabled={busy || !launchReady || xrCameras.length === 0}
             onClick={start}
-            title={launchReady ? 'Launch teleoperation' : 'Robot must be in locomotion mode 811'}
+            title={xrCameras.length === 0 ? 'Select at least one camera for the Quest view'
+              : launchReady ? 'Launch teleoperation' : 'Robot must be in locomotion mode 811'}
           >
             Launch teleoperation
           </button>
