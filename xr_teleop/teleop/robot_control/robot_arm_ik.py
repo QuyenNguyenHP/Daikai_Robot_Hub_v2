@@ -147,7 +147,7 @@ class R1_A5_ArmIK:
         self.opti.solver("ipopt", opts)
 
         self.init_data = np.zeros(self.reduced_robot.model.nq)
-        self.smooth_filter = WeightedMovingFilter(np.array([0.4, 0.3, 0.2, 0.1]), 10)
+        self.reset_filter()
         self.vis = None
 
         if self.Visualization:
@@ -185,6 +185,10 @@ class R1_A5_ArmIK:
                         ),
                     )
                 )
+
+    def reset_filter(self):
+        """Discard old arm targets when entering MANIPULATION."""
+        self.smooth_filter = WeightedMovingFilter(np.array([0.4, 0.3, 0.2, 0.1]), self.reduced_robot.model.nq)
 
     # Save both robot.model and reduced_robot.model
     def save_cache(self):

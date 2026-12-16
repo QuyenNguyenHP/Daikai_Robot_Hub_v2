@@ -619,11 +619,12 @@ unitree_sdk2py…). Certificate HTTPS vẫn ở `~/.config/xr_teleoperate/`
 (private key, không đưa vào git). Máy chạy backend phải là máy cắm D415, camera
 gripper và bus servo `/dev/ttyACM0`.
 
-Nút **Launch** chạy nền theo thứ tự: `gripper.py status` → `python -m teleimager.image_server --rs` (bản trong `xr_teleop/`)
-(chờ `Running...`, tối đa 15 s) → `reference_script/teleop_hand_and_arm.py
---head-pose … --network-interface … --img-server-ip …`. Script chỉ còn đúng
-cấu hình này (R1_A5 + ST3215, controller, immersive, locomotion mode, IPC);
-tham số xem `reference_script/TELEOP_HAND_AND_ARM_PARAMETERS.md`. Đầu và waist
+Nút **Launch** kiểm tra gripper, khởi động camera server nếu đã chọn camera,
+rồi chạy `reference_script/teleop_hand_and_arm.py`. Trong **Quest View**, chọn
+**No camera** để điều khiển không có video robot, hoặc chọn một hay hai camera.
+Với hai camera, camera chọn trước hiển thị bên trái. Cấu hình teleop dùng R1_A5,
+ST3215, tay cầm Quest, locomotion mode và IPC.
+Tham số xem `reference_script/TELEOP_HAND_AND_ARM_PARAMETERS.md`. Đầu và waist
 chỉ di chuyển khi vào MANIPULATION (nút X). **Start robot tracking**
 thay phím `r`. **Stop** gửi `CMD_STOP` (tay về home, nhả arm_sdk), tắt camera
 server, rồi yêu cầu FSM 811.
@@ -641,8 +642,9 @@ cd ~/Daikai_Robot_Hub_v2 && .venv/bin/python -m backend eth10 --host 0.0.0.0 --p
   `teleoperation`, nên không tắt được từ panel ROS2) và tắt lại khi Stop. Nếu camera ROS2
   đã chạy sẵn (ví dụ cho Vision) thì dùng chung và để nguyên. Bản ROS2 được tự nhận
   (Jetson: `/opt/ros/foxy`); đặt `R1_ROS_PREFIX` nếu cần.
-- **Camera gripper** đọc qua OpenCV theo `physical_path` USB trong `cam_config_server.yaml`
-  (đổi cổng USB thì cập nhật đường dẫn này).
+- **Camera gripper** dùng `device_path` trong `cam_config_server.yaml` theo tên ổn định
+  trong `/dev/v4l/by-id/`. Đặt `GRIPPER_CAMERA_DEVICE` để đổi thiết bị cho cả Quest và
+  mục xem trước trên web. Đóng cửa sổ xem trước ở các tab khác trước khi dùng camera trên Quest.
 - **Gripper ST3215**: Jetson dùng driver CH343 của WCH nên cổng là `/dev/ttyCH343USB0`
   (máy PC dùng `cdc_acm`: `/dev/ttyACM0`); launcher tự chọn cổng nào đang có. User chạy
   backend phải thuộc nhóm `dialout`: `sudo usermod -aG dialout unitree`, sau đó đăng nhập lại.
@@ -656,7 +658,8 @@ Các giá trị tự nhận, có thể ghi đè bằng biến môi trường:
 | `XR_TELEOP_CONDA_ENV` | env đầu tiên có sẵn trong `tv`, `xr_teleoperate` |
 | `XR_TELEOP_NETWORK_INTERFACE` | interface truyền cho backend (`eth10` trên Jetson) |
 | `XR_TELEOP_WIFI_INTERFACE` | card Wi-Fi đầu tiên có IPv4 (`wlan0` trên Jetson); URL Quest hiển thị trên web |
-| `XR_TELEOP_HEAD_POSE` | `0.0135 0.1204` (rad, motor 29 pitch / 30 yaw, giới hạn ±0.6) |
+| `XR_TELEOP_HEAD_POSE` | `0.0135 0.1204` khi tắt head tracking. Giới hạn theo URDF cho cả hai chế độ là ±0.62832 rad (pitch, motor 29) và ±2.0071 rad (yaw, motor 30). |
+| `XR_TELEOP_HEAD_TRACKING` | `1`. Đầu R1 A5 quay và cúi/ngẩng theo Quest trong MANIPULATION. Nhìn thẳng khi bấm **X** để lấy mốc. Đặt `0` để giữ tư thế đầu cố định. |
 | `XR_TELEOP_GRIPPER_PORT` | `/dev/ttyCH343USB0` hoặc `/dev/ttyACM0` (cổng nào tồn tại) |
 | `XR_TELEOP_GRIPPER_SIDE` / `_ID` | `right` / `6` |
 | `XR_TELEOP_SECOND_GRIPPER_ID` | `4` (gripper tay còn lại, cùng bus; `off` để tắt). Không trả lời khi khởi động thì teleop chạy với gripper phải và hiện cảnh báo |

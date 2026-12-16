@@ -7,8 +7,8 @@ there is normally no reason to run it by hand.
 The script supports a single setup, fixed in the code:
 
 - R1_A5 arms and the custom ST3215 gripper (`reference_script/gripper.py`).
-- Quest controllers in immersive view: D415 head camera and gripper camera side
-  by side, served by `xr_teleop/teleop/teleimager`.
+- Quest controllers with zero, one, or two robot video feeds. The default is
+  D415 and gripper camera side by side, served by `xr_teleop/teleop/teleimager`.
 - Locomotion mode: the Unitree balance controller stays active, and the arms are
   blended in through `rt/arm_sdk`. Debug mode is never entered.
 - Start and stop come from the backend over IPC (`CMD_START` / `CMD_STOP`).
@@ -20,7 +20,9 @@ The script supports a single setup, fixed in the code:
 | --- | --- | --- |
 | `--network-interface` | required | Ethernet interface to the robot (192.168.123.x), e.g. `enp4s0` |
 | `--img-server-ip` | required | IP of the camera server, which is also the Wi-Fi IP the Quest opens |
-| `--head-pose PITCH YAW` | `0 0` | Head pose in rad (motor 29, motor 30) held in MANIPULATION, within ±0.6 |
+| `--xr-cameras` | D415 and gripper | Up to two comma-separated topics. Use `--xr-cameras=` for a session without robot video. |
+| `--head-pose PITCH YAW` | `0 0` | Fixed pose with tracking disabled. Pitch ±0.62832 rad, yaw ±2.0071 rad. |
+| `--head-tracking` / `--no-head-tracking` | on | Follow the Quest viewing direction in MANIPULATION. To disable in Robot Hub, set `XR_TELEOP_HEAD_TRACKING=0`. |
 | `--gripper-side` | `right` | Arm carrying the gripper. Also picks which wrist camera is shown |
 | `--gripper-port` | `/dev/ttyACM0` | Serial port of the servo bus adapter |
 | `--gripper-id` | `6` | ST3215 servo id |
@@ -29,6 +31,15 @@ The script supports a single setup, fixed in the code:
 
 Vuer parses `--help` before this script does, so `--help` shows Vuer's options
 instead of these.
+
+Enter XR and press **Start robot tracking**. When entering MANIPULATION with
+**X**, look straight ahead and align your arms with the robot. The headset
+position and heading at entry define a fixed frame for both controllers.
+The arms approach the controller poses even if the controllers stay still.
+Neck tracking starts at the measured neck pose. The R1 A5 URDF limits the
+absolute targets to ±0.62832 rad in pitch and ±2.0071 rad in yaw.
+Tracking speed is limited to 1.0 rad/s per joint. If headset updates stop,
+the neck holds the last commanded angle while MANIPULATION owns it.
 
 ## Quest controls (after Start robot tracking)
 

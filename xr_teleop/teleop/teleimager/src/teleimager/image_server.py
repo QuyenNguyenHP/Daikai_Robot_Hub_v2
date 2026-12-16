@@ -1355,8 +1355,12 @@ class OpenCVCamera(BaseCamera):
         self.cap.set(cv2.CAP_PROP_FRAME_HEIGHT, self._img_shape[0])
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH,  self._img_shape[1])
         self.cap.set(cv2.CAP_PROP_FPS, self._fps)
-        if not self.cap.set(cv2.CAP_PROP_BUFFERSIZE, 1):
-            logger_mp.info(f"[OpenCVCamera: {cam_topic}] CAP_PROP_BUFFERSIZE=1 not supported by backend, kernel buffer left at default")
+        # Keep a second USB buffer available while the gripper frame is decoded.
+        buffer_count = 2 if cam_topic.endswith("_wrist_camera") else 1
+        # Wake the publisher on capture instead of sampling on a second 30 Hz clock.
+        self.wrist_jpeg_ready = threading.Event() if enable_zmq and cam_topic.endswith("_wrist_camera") else None
+        if not self.cap.set(cv2.CAP_PROP_BUFFERSIZE, buffer_count):
+            logger_mp.info(f"[OpenCVCamera: {cam_topic}] CAP_PROP_BUFFERSIZE={buffer_count} not supported by backend, kernel buffer left at default")
 
         # Test if the camera can read frames
         if not self._can_read_frame():
@@ -1389,6 +1393,8 @@ class OpenCVCamera(BaseCamera):
                     ok, buf = cv2.imencode(".jpg", bgr_numpy)
                     if ok:
                         self._zmq_buffer.write(buf.tobytes())
+                        if self.wrist_jpeg_ready is not None:
+                            self.wrist_jpeg_ready.set()
                 
                 if not self._ready.is_set():
                     self._ready.set()
@@ -1497,8 +1503,8 @@ class ImageServer:
         # only when no camera is left (e.g. a moved gripper camera keeps the head view).
         self._failed: dict[str, threading.Event] = {}
         self._failed_lock = threading.Lock()
-        if not self._isaacsim_enable:
-            self._cam_finder = CameraFinder(realsense_enable, camera_finder_verbose)
+        self._cam_finder = None
+        self._camera_finder_verbose = camera_finder_verbose
         self._responser = ZMQ_Responser(self._cam_config)
         self._zmq_publisher_manager = ZMQ_PublisherManager.get_instance()
         self._webrtc_publisher_manager = WebRTC_PublisherManager.get_instance()
@@ -1539,6 +1545,20 @@ class ImageServer:
         video_path = f"/dev/video{video_id}" if video_id else None
         physical_path = str(cam_cfg.get("physical_path")) if cam_cfg.get("physical_path") else None
         serial_number = str(cam_cfg.get("serial_number")) if cam_cfg.get("serial_number") else None
+
+        # A stable V4L2 path needs no probing of unrelated cameras (including the ROS2 D415).
+        if cam_type == "opencv" and cam_cfg.get("device_path"):
+            device = cam_cfg["device_path"]
+            if cam_topic.endswith("_wrist_camera"):
+                device = os.environ.get("GRIPPER_CAMERA_DEVICE") or device
+            logger_mp.info(f"[Image Server] {cam_topic}: {device} -> {os.path.realpath(device)}")
+            self._cameras[cam_topic] = OpenCVCamera(
+                cam_topic, device, img_shape, fps, enable_zmq, zmq_port, enable_webrtc, webrtc_port, webrtc_codec
+            )
+            return
+
+        if cam_type in ("opencv", "uvc", "realsense") and self._cam_finder is None:
+            self._cam_finder = CameraFinder(self._realsense_enable, self._camera_finder_verbose)
 
         if cam_type == "opencv":
             if physical_path is not None:
@@ -1670,7 +1690,12 @@ class ImageServer:
             next_frame_time = time.monotonic()
 
             pip = bool(self._cam_config.get(cam_topic, {}).get("pip_source"))
+            ready = getattr(camera, "wrist_jpeg_ready", None)
             while self._camera_running(cam_topic):
+                if ready is not None:
+                    if not ready.wait(timeout=0.1):
+                        continue
+                    ready.clear()
                 jpeg_bytes = camera.get_jpeg_bytes()
                 if jpeg_bytes is not None and pip:
                     # picture-in-picture for the zmq stream too (decode, overlay, re-encode)
@@ -1685,6 +1710,8 @@ class ImageServer:
                     self._drop_camera(cam_topic, "returned no frame")
                     break
 
+                if ready is not None:
+                    continue
                 next_frame_time += interval
                 sleep_time = next_frame_time - time.monotonic()
                 if sleep_time > 0:

@@ -228,7 +228,7 @@ main { max-width: 1440px; margin: 0 auto; padding: 48px clamp(18px, 4vw, 64px) 7
 .xr-camera-picker legend { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 8px; padding: 0; }
 .xr-camera-picker legend span { color: var(--cyan); font-size: 9px; font-weight: 700; letter-spacing: .14em; }
 .xr-camera-picker legend small { color: var(--muted); font-size: 11px; }
-.xr-camera-options { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
+.xr-camera-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .xr-camera-option { position: relative; display: grid; gap: 3px; padding: 12px 14px; text-align: left; color: #dce6f2; background: rgba(6, 15, 26, .6); border: 1px solid var(--panel-border); border-radius: 10px; cursor: pointer; }
 .xr-camera-option strong { font: 600 13px Inter, sans-serif; }
 .xr-camera-option small { color: var(--muted); font-size: 10px; }
@@ -237,6 +237,7 @@ main { max-width: 1440px; margin: 0 auto; padding: 48px clamp(18px, 4vw, 64px) 7
 .xr-camera-option:disabled { cursor: not-allowed; opacity: .45; }
 .xr-camera-picker:disabled .xr-camera-option { cursor: default; }
 .xr-camera-picker:disabled .xr-camera-option:not(.selected) { opacity: .45; }
+@media (max-width: 900px) { .xr-camera-options { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 640px) { .xr-camera-options { grid-template-columns: 1fr; } }
 .teleoperation-controls { display: grid; grid-template-columns: minmax(180px, .6fr) minmax(240px, 1fr) auto; align-items: end; gap: 14px; }
 .teleoperation-controls label { display: grid; gap: 7px; color: var(--muted); font-size: 11px; }

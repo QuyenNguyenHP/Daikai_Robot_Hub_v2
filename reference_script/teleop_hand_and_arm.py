@@ -2,8 +2,8 @@
 
 Launched by backend/robot_teleoperation.py (cwd: xr_teleop/teleop). Fixed setup:
   * R1_A5 arms, custom ST3215 grippers on one serial bus (right; optional
-    left), each closed at rest and opened by pulling the trigger on that side, Quest controllers, immersive view
-    (D415 head camera + gripper camera side by side, from the teleimager server);
+    left), each closed at rest and opened by pulling the trigger on that side,
+    Quest controllers and up to two video feeds from the teleimager server;
   * locomotion mode: the robot keeps the Unitree balance controller.
     WALK: left stick moves, right stick turns. X toggles MANIPULATION (robot
     stops, arms follow the controllers through rt/arm_sdk). A quits.
@@ -43,6 +43,7 @@ from teleimager.image_client import ImageClient
 from teleop.robot_control.robot_arm import R1_A5_ArmController
 from teleop.robot_control.robot_arm_ik import R1_A5_ArmIK
 from teleop.robot_control.robot_gripper_st3215 import ST3215_Gripper_Controller
+from teleop.utils.head_tracking import RelativeHeadTracking
 from teleop.utils.ipc import IPC_Server
 from teleop.utils.motion_switcher import R1LocoClientWrapper
 from teleop.utils.xr_layout import compose_side_by_side, SIDE_BY_SIDE_SHAPE
@@ -90,8 +91,8 @@ if __name__ == '__main__':
     parser.add_argument('--img-server-ip', type=str, required=True, help='IP of the teleimager server and of the Quest web page')
     parser.add_argument('--network-interface', type=str, required=True, help='network interface to the robot, e.g. enp4s0')
     parser.add_argument('--xr-cameras', type=str, default=None,
-                        help='comma-separated camera topics shown in the headset, left to right (1 or 2), '
-                             'e.g. head_camera,right_wrist_camera. Default: head camera + gripper camera')
+                        help='up to two comma-separated topics, left to right. '
+                             'Use --xr-cameras= for no video. Default: head + gripper camera')
     parser.add_argument('--max-vx', type=float, default=R1LocoClientWrapper.MAX_VX,
                         help='forward/back speed in m/s at full left-stick travel (Robot Hub passes the Console value)')
     parser.add_argument('--max-vy', type=float, default=R1LocoClientWrapper.MAX_VY,
@@ -99,7 +100,12 @@ if __name__ == '__main__':
     parser.add_argument('--max-vyaw', type=float, default=R1LocoClientWrapper.MAX_VYAW,
                         help='turn speed in rad/s at full right-stick travel (Robot Hub passes the Console value)')
     parser.add_argument('--head-pose', type=float, nargs=2, default=None, metavar=('PITCH', 'YAW'),
-                        help='head pose in rad held in MANIPULATION: motor 29 (pitch), motor 30 (yaw). Default: zero')
+                        help='fixed head pose when head tracking is disabled: motor 29 (pitch), motor 30 (yaw), in rad')
+    head_options = parser.add_mutually_exclusive_group()
+    head_options.add_argument('--head-tracking', action='store_true', default=True,
+                              help='follow headset pitch and yaw in MANIPULATION (default)')
+    head_options.add_argument('--no-head-tracking', action='store_false', dest='head_tracking',
+                              help='hold the neutral head pose in MANIPULATION')
     args = parser.parse_args()
     logger_mp.debug(f"args: {args}")
 
@@ -110,21 +116,27 @@ if __name__ == '__main__':
         ipc_server = IPC_Server(on_press=on_press, get_state=get_state, on_request=on_request)
         ipc_server.start()
 
-        # cameras: the topics chosen in Robot Hub are sent to the headset, one full view or two side by side
-        img_client = ImageClient(host=args.img_server_ip, request_bgr=True)
-        camera_config = img_client.get_cam_config()
-        logger_mp.debug(f"Camera config: {camera_config}")
-        xr_topics = (args.xr_cameras.split(',') if args.xr_cameras
-                     else ['head_camera', f"{args.gripper_side}_wrist_camera"])
-        xr_topics = [t for t in xr_topics if camera_config.get(t, {}).get('enable_zmq', False)][:2]
-        if not xr_topics:
-            raise RuntimeError(f"None of the selected cameras ({args.xr_cameras}) is served by the image server.")
-        logger_mp.info(f"Headset view: {' | '.join(xr_topics)}")
+        xr_topics = ['head_camera', f"{args.gripper_side}_wrist_camera"]
+        if args.xr_cameras is not None:
+            xr_topics = args.xr_cameras.split(',') if args.xr_cameras else []
+        video_options = {'display_mode': 'pass-through'}
+        if xr_topics:
+            img_client = ImageClient(host=args.img_server_ip, request_bgr=True)
+            camera_config = img_client.get_cam_config()
+            logger_mp.debug(f"Camera config: {camera_config}")
+            xr_topics = [t for t in xr_topics if camera_config.get(t, {}).get('enable_zmq', False)][:2]
+            if not xr_topics:
+                raise RuntimeError(f"None of the selected cameras ({args.xr_cameras}) is served by the image server.")
+            first_camera = camera_config[xr_topics[0]]
+            video_options = {
+                'display_mode': 'immersive',
+                'zmq': True,
+                'binocular': len(xr_topics) == 1 and bool(first_camera.get('binocular', False)),
+                'img_shape': SIDE_BY_SIDE_SHAPE if len(xr_topics) == 2 else first_camera['image_shape'],
+            }
+        logger_mp.info(f"Headset view: {' | '.join(xr_topics) or 'no robot video'}")
         XR_LABELS = {'head_camera': 'HEAD D415', 'robot_camera': 'ROBOT CAMERA',
                      'left_wrist_camera': 'GRIPPER', 'right_wrist_camera': 'GRIPPER'}
-        xr_need_local_img = True
-        xr_binocular = len(xr_topics) == 1 and bool(camera_config[xr_topics[0]].get('binocular', False))
-        xr_img_shape = SIDE_BY_SIDE_SHAPE if len(xr_topics) == 2 else camera_config[xr_topics[0]]['image_shape']
 
         def show_in_xr():
             frames = [img_client.get_frame(t) for t in xr_topics]
@@ -138,15 +150,11 @@ if __name__ == '__main__':
             elif images[0] is not None:
                 tv_wrapper.render_to_xr(images[0])
 
-        # televuer: controller poses from the Quest, camera image to the Quest
+        # Quest poses are available with or without robot video.
         tv_wrapper = TeleVuerWrapper(use_hand_tracking=False,
-                                     binocular=xr_binocular,
-                                     img_shape=xr_img_shape,
-                                     display_mode='immersive',
-                                     zmq=True,
-                                     webrtc=False,
-                                     webrtc_url=None,
-                                     arm_reference_mode="head_yaw")
+                                     arm_reference_mode="head_yaw",
+                                     lock_arm_reference=True,
+                                     **video_options)
 
         loco_wrapper = R1LocoClientWrapper(max_vx=args.max_vx, max_vy=args.max_vy, max_vyaw=args.max_vyaw)
         logger_mp.info(f"Locomotion max speed: {args.max_vx} m/s forward/back, {args.max_vy} m/s sideways, "
@@ -154,7 +162,8 @@ if __name__ == '__main__':
         xr_motion_data_ready = Value('b', False, lock=True)  # whether XR controller data has arrived
 
         arm_ik = R1_A5_ArmIK()
-        arm_ctrl = R1_A5_ArmController(motion_mode=True, head_target_q=args.head_pose)
+        arm_ctrl = R1_A5_ArmController(motion_mode=True, head_target_q=args.head_pose,
+                                       head_tracking=args.head_tracking)
 
         # grippers: each Quest trigger 0..10 -> the ST3215 on that arm
         # (10 = trigger released = gripper closed; pulling the trigger opens it)
@@ -179,16 +188,17 @@ if __name__ == '__main__':
         READY = True
         while not START and not STOP:
             time.sleep(0.033)
-            if xr_need_local_img:
+            if img_client is not None:
                 show_in_xr()
 
         logger_mp.info("---------------------🚀start Tracking🚀-------------------------")
+        head_tracking = None
         mode, x_prev, damp_t0 = "walk", False, None
         logger_mp.info("========== MODE: WALK (left stick: move, right stick: turn, X: switch to MANIPULATION, A: quit) ==========")
 
         while not STOP:
             start_time = time.time()
-            if xr_need_local_img:
+            if img_client is not None:
                 show_in_xr()
 
             tele_data = tv_wrapper.get_tele_data()
@@ -205,15 +215,28 @@ if __name__ == '__main__':
                 STOP = True
             # X (left controller): toggle WALK <-> MANIPULATION on the rising edge
             x_pressed = bool(tele_data.left_ctrl_aButton)
-            if x_pressed and not x_prev:
+            if x_pressed and not x_prev and not STOP:
                 if mode == "walk":
-                    loco_wrapper.Stop()
-                    arm_ctrl.enter_manipulation()
-                    mode = "manip"
+                    tele_data = tv_wrapper.get_tele_data(recenter_arm_reference=True)
+                    starting_head = RelativeHeadTracking()
+                    head_offset = starting_head.update(
+                        tele_data.head_pose, tele_data.head_pose_received_at, time.monotonic()
+                    )
+                    if not tele_data.arm_pose_ready or head_offset is None:
+                        logger_mp.warning("MANIPULATION needs fresh Quest headset and controller poses. Press X again once ready.")
+                    else:
+                        loco_wrapper.Stop()
+                        arm_reference_q = arm_ctrl.enter_manipulation()
+                        if arm_reference_q is not None:
+                            arm_ik.reset_filter()
+                            head_tracking = starting_head if args.head_tracking else None
+                            mode = "manip"
+                            logger_mp.info("MANIPULATION: arms follow controller poses in the fixed Quest frame.")
                 else:
                     arm_ctrl.enter_locomotion()
+                    head_tracking = None
                     mode = "walk"
-                logger_mp.info(f"========== MODE: {'MANIPULATION (arms follow controllers, robot stopped)' if mode == 'manip' else 'WALK (sticks drive the robot)'} ==========")
+                    logger_mp.info("========== MODE: WALK (sticks drive the robot) ==========")
             x_prev = x_pressed
             # both thumbsticks pressed for 1 s: Damp (robot goes limp, only when it is supported!)
             if tele_data.left_ctrl_thumbstick and tele_data.right_ctrl_thumbstick:
@@ -228,13 +251,19 @@ if __name__ == '__main__':
             if mode == "walk":
                 loco_wrapper.MoveFromSticks(tele_data.left_ctrl_thumbstickValue, tele_data.right_ctrl_thumbstickValue)
 
-            # IK runs every cycle so MANIPULATION starts from a warm solution
-            current_lr_arm_q = arm_ctrl.get_current_dual_arm_q()
-            current_lr_arm_dq = arm_ctrl.get_current_dual_arm_dq()
-            time_ik_start = time.time()
-            sol_q, sol_tauff = arm_ik.solve_ik(tele_data.left_wrist_pose, tele_data.right_wrist_pose, current_lr_arm_q, current_lr_arm_dq)
-            logger_mp.debug(f"ik:\t{round(time.time() - time_ik_start, 6)}")
-            if mode == "manip":
+            if head_tracking is not None and not STOP:
+                head_offset = head_tracking.update(tele_data.head_pose, tele_data.head_pose_received_at, time.monotonic())
+                if head_offset is not None:
+                    arm_ctrl.ctrl_head_tracking(head_offset, tele_data.head_pose_received_at)
+
+            if mode == "manip" and tele_data.arm_pose_ready and not STOP:
+                current_lr_arm_q = arm_ctrl.get_current_dual_arm_q()
+                current_lr_arm_dq = arm_ctrl.get_current_dual_arm_dq()
+                time_ik_start = time.time()
+                sol_q, sol_tauff = arm_ik.solve_ik(
+                    tele_data.left_wrist_pose, tele_data.right_wrist_pose, current_lr_arm_q, current_lr_arm_dq
+                )
+                logger_mp.debug(f"ik:\t{round(time.time() - time_ik_start, 6)}")
                 arm_ctrl.ctrl_dual_arm(sol_q, sol_tauff)
 
             sleep_time = max(0, (1 / args.frequency) - (time.time() - start_time))

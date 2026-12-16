@@ -247,7 +247,7 @@ class ServiceSwitchRequest(BaseModel):
 
 class TeleoperationStartRequest(BaseModel):
     input_mode: Literal["controller"] = "controller"
-    # Quest view, left to right: one or two of "d415", "gripper", "robot". None: D415 + gripper.
+    # Quest view: [] disables video. None defaults to D415 + gripper.
     cameras: _typing38.Optional[_typing38.List[str]] = None
 
 

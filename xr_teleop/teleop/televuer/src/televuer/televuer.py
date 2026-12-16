@@ -6,6 +6,7 @@ import asyncio
 import threading
 import cv2
 import os
+from time import monotonic
 from pathlib import Path
 from typing import Literal
 
@@ -136,8 +137,10 @@ class TeleVuer:
         self.vuer.spawn(start=False)(fn)
 
         self.head_pose_shared = Array('d', 16, lock=True)
+        self.head_pose_received_at = Value('d', 0.0, lock=False)  # guarded by the pose lock
         self.left_arm_pose_shared = Array('d', 16, lock=True)
         self.right_arm_pose_shared = Array('d', 16, lock=True)
+        self.controller_pose_received_at = Value('d', 0.0, lock=False)
         self.motion_data_ready_shared = Value('b', False, lock=True)
         if self.use_hand_tracking:
             self.left_hand_position_shared = Array('d', 75, lock=True)
@@ -223,6 +226,7 @@ class TeleVuer:
         try:
             with self.head_pose_shared.get_lock():
                 self.head_pose_shared[:] = event.value["camera"]["matrix"]
+                self.head_pose_received_at.value = monotonic()
         except:
             pass
 
@@ -230,10 +234,14 @@ class TeleVuer:
         """https://docs.vuer.ai/en/latest/examples/20_motion_controllers.html"""
         try:
             # ControllerData
-            with self.left_arm_pose_shared.get_lock():
-                self.left_arm_pose_shared[:] = event.value["left"]
-            with self.right_arm_pose_shared.get_lock():
-                self.right_arm_pose_shared[:] = event.value["right"]
+            left_pose = tuple(map(float, event.value["left"]))
+            right_pose = tuple(map(float, event.value["right"]))
+            if len(left_pose) != 16 or len(right_pose) != 16:
+                return
+            with self.left_arm_pose_shared.get_lock(), self.right_arm_pose_shared.get_lock():
+                self.left_arm_pose_shared[:] = left_pose
+                self.right_arm_pose_shared[:] = right_pose
+                self.controller_pose_received_at.value = monotonic()
             # ControllerState
             left_controller = event.value["leftState"]
             right_controller = event.value["rightState"]
@@ -684,14 +692,28 @@ class TeleVuer:
     @property
     def head_pose(self):
         """np.ndarray, shape (4, 4), head SE(3) pose matrix from Vuer (basis OpenXR Convention)."""
+        return self.head_pose_sample[0]
+
+    @property
+    def head_pose_sample(self):
+        """Read the latest head matrix and its receipt time together."""
         with self.head_pose_shared.get_lock():
-            return np.array(self.head_pose_shared[:]).reshape(4, 4, order="F")
+            pose = np.array(self.head_pose_shared[:]).reshape(4, 4, order="F")
+            return pose, self.head_pose_received_at.value
 
     @property
     def left_arm_pose(self):
         """np.ndarray, shape (4, 4), left arm SE(3) pose matrix from Vuer (basis OpenXR Convention)."""
         with self.left_arm_pose_shared.get_lock():
             return np.array(self.left_arm_pose_shared[:]).reshape(4, 4, order="F")
+
+    @property
+    def controller_pose_sample(self):
+        """Read both controller poses from the same event and their receipt time."""
+        with self.left_arm_pose_shared.get_lock(), self.right_arm_pose_shared.get_lock():
+            left_pose = np.array(self.left_arm_pose_shared[:]).reshape(4, 4, order="F")
+            right_pose = np.array(self.right_arm_pose_shared[:]).reshape(4, 4, order="F")
+            return left_pose, right_pose, self.controller_pose_received_at.value
 
     @property
     def right_arm_pose(self):

@@ -14,10 +14,14 @@ import logging_mp
 logger_mp = logging_mp.getLogger(__name__)
 
 from teleop.robot_control.dds_utils import wait_for_dds
+from teleop.utils.head_tracking import HEAD_LIMITS, HEAD_POSE_MAX_AGE, validate_head_pose
 
 kTopicLowCommand_Debug  = "rt/lowcmd"
 kTopicLowCommand_Motion = "rt/arm_sdk"
 kTopicLowState = "rt/lowstate"
+HEAD_TARGET_LIMIT = np.array(HEAD_LIMITS)
+HEAD_TRACKING_SPEED = 1.0  # rad/s per axis
+MANIPULATION_FEEDBACK_MAX_AGE = 0.25
 
 R1_A5_Num_Motors = 35
  
@@ -30,6 +34,7 @@ class MotorState:
 class R1_A5_LowState:
     def __init__(self):
         self.motor_state = [MotorState() for _ in range(R1_A5_Num_Motors)]
+        self.received_at = time.monotonic()
 
 class DataBuffer:
     def __init__(self):
@@ -45,12 +50,17 @@ class DataBuffer:
             self.data = data
 
 class R1_A5_ArmController:
-    def __init__(self, motion_mode = False, simulation_mode = False, head_target_q = None):
-        """head_target_q: [head_pitch(motor 29), head_yaw(motor 30)] in rad, held during teleoperation. None = zero."""
+    def __init__(self, motion_mode=False, simulation_mode=False, head_target_q=None, head_tracking=False):
+        """head_target_q: neutral pitch (motor 29) and yaw (motor 30) in rad. None = zero."""
         logger_mp.info("Initialize R1_A5_ArmController...")
         self.head_target_q = np.zeros(2) if head_target_q is None else np.asarray(head_target_q, dtype=float)
-        if self.head_target_q.shape != (2,) or np.any(np.abs(self.head_target_q) > 0.6):
-            raise ValueError(f"head_target_q must be 2 values within +-0.6 rad, got {head_target_q}")
+        if self.head_target_q.shape != (2,):
+            raise ValueError("head_target_q requires pitch and yaw in radians.")
+        validate_head_pose(*self.head_target_q)
+        self.head_tracking = head_tracking
+        self._head_tracking_origin = self.head_target_q
+        self._tracked_head_q = self.head_target_q
+        self._tracked_head_expires_at = 0.0
         self.q_target = np.zeros(10)
         self.tauff_target = np.zeros(10)
         self.motion_mode = motion_mode
@@ -181,24 +191,37 @@ class R1_A5_ArmController:
 
     # ---------------- motion mode: walk <-> manipulation ----------------
     def enter_manipulation(self, ramp=1.5, approach_time=3.0, approach_vel=0.8):
-        """Take the arms (and head/waist) from the locomotion controller, starting from their current pose."""
+        """Take over from locomotion and return the measured arm pose used for calibration."""
         if not self.motion_mode:
-            return
-        all_q = self.get_current_motor_q()
+            return None
+        state = self.lowstate_buffer.GetData()
+        if state is None or time.monotonic() - state.received_at > MANIPULATION_FEEDBACK_MAX_AGE:
+            logger_mp.warning("Cannot enter MANIPULATION: robot joint feedback is stale.")
+            return None
+        waist_indices = (R1_A5_JointIndex.kWaistRollNotUsed, R1_A5_JointIndex.kWaistYaw)
+        arm_q = np.array([state.motor_state[id].q for id in R1_A5_JointArmIndex])
+        head_q = np.array([state.motor_state[id].q for id in R1_A5_JointHeadIndex])
+        waist_q = np.array([state.motor_state[id].q for id in waist_indices])
+        if not np.all(np.isfinite(np.concatenate((arm_q, head_q, waist_q)))):
+            logger_mp.warning("Cannot enter MANIPULATION: robot joint feedback is invalid.")
+            return None
         with self.ctrl_lock:
-            self.q_target = self.get_current_dual_arm_q()
+            self.q_target = arm_q
             self.tauff_target = np.zeros(10)
-            for id in (R1_A5_JointIndex.kWaistRollNotUsed, R1_A5_JointIndex.kWaistYaw):
-                self.msg.motor_cmd[id].q = all_q[id]
-            self._head_cmd = np.array([all_q[id] for id in R1_A5_JointHeadIndex])
+            for id, q in zip(waist_indices, waist_q):
+                self.msg.motor_cmd[id].q = q
+            self._head_cmd = head_q
+            self._head_tracking_origin = self._head_cmd.copy()
             for idx, id in enumerate(R1_A5_JointHeadIndex):
                 self.msg.motor_cmd[id].q = self._head_cmd[idx]
             self._head_active = True
+            self._tracked_head_expires_at = 0.0
             self._approach_vel = approach_vel
             self._approach_until = time.time() + ramp + approach_time
             self.arm_sdk_ramp_rate = 1.0 / max(ramp, 0.1)
             self.arm_sdk_weight_target = 1.0
         logger_mp.info("[R1_A5_ArmController] MANIPULATION: taking over arms (arm_sdk -> 100%)")
+        return arm_q
 
     def enter_locomotion(self, ramp=1.5):
         """Hand the arms back to the locomotion controller."""
@@ -207,6 +230,7 @@ class R1_A5_ArmController:
         with self.ctrl_lock:
             self.arm_sdk_ramp_rate = 1.0 / max(ramp, 0.1)
             self.arm_sdk_weight_target = 0.0
+            self._tracked_head_expires_at = 0.0
         logger_mp.info("[R1_A5_ArmController] LOCOMOTION: releasing arms (arm_sdk -> 0%)")
 
     def arms_controlled(self):
@@ -278,10 +302,13 @@ class R1_A5_ArmController:
                     self.msg.motor_cmd[id].tau = arm_tauff_target[idx]
 
                 if self.motion_mode:
-                    # head: move toward head_target_q at <= 0.4 rad/s while we own it
-                    if self._head_active and self._head_cmd is not None:
-                        step = 0.4 * self.control_dt
-                        self._head_cmd = self._head_cmd + np.clip(self.head_target_q - self._head_cmd, -step, step)
+                    # A stale XR sample freezes the last commanded angle, even if the XR loop stalls.
+                    if self._head_active and (
+                        not self.head_tracking or time.monotonic() < self._tracked_head_expires_at
+                    ):
+                        head_target = self._tracked_head_q if self.head_tracking else self.head_target_q
+                        step = (HEAD_TRACKING_SPEED if self.head_tracking else 0.4) * self.control_dt
+                        self._head_cmd = self._head_cmd + np.clip(head_target - self._head_cmd, -step, step)
                         for idx, id in enumerate(R1_A5_JointHeadIndex):
                             self.msg.motor_cmd[id].q = self._head_cmd[idx]
                     # arm_sdk blend weight ramp
@@ -304,6 +331,13 @@ class R1_A5_ArmController:
         with self.ctrl_lock:
             self.q_target = q_target
             self.tauff_target = tauff_target
+
+    def ctrl_head_tracking(self, offset, received_at):
+        """Apply fresh pitch and yaw offsets during manipulation."""
+        with self.ctrl_lock:
+            if self.head_tracking and self.motion_mode and self.arm_sdk_weight_target > 0.0:
+                self._tracked_head_q = np.clip(self._head_tracking_origin + offset, -HEAD_TARGET_LIMIT, HEAD_TARGET_LIMIT)
+                self._tracked_head_expires_at = received_at + HEAD_POSE_MAX_AGE
 
     def get_mode_machine(self):
         '''Return current dds mode machine.'''

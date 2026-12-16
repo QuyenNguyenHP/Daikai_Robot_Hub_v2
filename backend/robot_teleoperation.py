@@ -11,12 +11,10 @@ the motion-start lock are never held for the camera warm-up:
 
 1. ``gripper.py status`` checks that the ST3215 servos answer: the right gripper
    (ID 6) is required; the left gripper (ID 4) is used only if it answers.
-2. ``python -m teleimager.image_server`` serves the cameras chosen for the Quest
-   view (one or two of: D415 head camera, gripper camera, R1 built-in camera),
+2. If cameras are selected, ``python -m teleimager.image_server`` serves them
    from a per-session copy of ``cam_config_server.yaml``.
-3. ``reference_script/teleop_hand_and_arm.py`` streams them to the Quest
-   (immersive; two cameras side by side in the order chosen) and waits for
-   CMD_START from the web UI.
+3. ``reference_script/teleop_hand_and_arm.py`` receives Quest poses and waits for
+   CMD_START from the web UI. It shows up to two feeds in selection order.
 """
 
 from __future__ import annotations
@@ -35,6 +33,8 @@ import uuid
 from collections import deque
 from datetime import datetime, timezone
 from typing import Dict, List, Literal, Optional
+
+from xr_teleop.teleop.utils.head_tracking import validate_head_pose
 
 
 InputMode = Literal["hand", "controller"]
@@ -97,10 +97,10 @@ class TeleoperationRequestError(TeleoperationError):
 
 
 def validate_xr_cameras(cameras: Optional[_typing38.Sequence[str]]) -> List[str]:
-    """One or two different cameras from XR_CAMERAS, in the order chosen (left to right)."""
+    """Up to two different cameras from XR_CAMERAS, in selection order."""
     chosen = list(DEFAULT_XR_CAMERAS) if cameras is None else [str(c) for c in cameras]
-    if not 1 <= len(chosen) <= 2:
-        raise TeleoperationRequestError("Choose one or two cameras for the Quest view.")
+    if len(chosen) > 2:
+        raise TeleoperationRequestError("Choose at most two cameras for the Quest view.")
     if len(set(chosen)) != len(chosen):
         raise TeleoperationRequestError("Choose each camera only once for the Quest view.")
     unknown = [c for c in chosen if c not in XR_CAMERAS]
@@ -136,8 +136,9 @@ class TeleoperationConfig:
             network_interface or os.environ.get("UNITREE_NETWORK_INTERFACE", ""),
         )
         self.wifi_interface = _env("XR_TELEOP_WIFI_INTERFACE", _wireless_interface_with_ipv4("wlan0"))
-        # Fixed head pose for data collection: motor 29 (pitch), motor 30 (yaw), rad.
+        # Neutral head pose: motor 29 (pitch), motor 30 (yaw), rad.
         self.head_pose = _env("XR_TELEOP_HEAD_POSE", "0.0135 0.1204").split()
+        self.head_tracking = _env("XR_TELEOP_HEAD_TRACKING", "1") == "1"
         self.gripper_port = _env(
             "XR_TELEOP_GRIPPER_PORT", _first_existing(self.GRIPPER_PORTS, self.GRIPPER_PORTS[0])
         )
@@ -177,7 +178,7 @@ class TeleoperationConfig:
         return os.path.join(self.teleimager_dir, "cam_config_server.yaml")
 
     def set_xr_cameras(self, cameras: Optional[_typing38.Sequence[str]]) -> None:
-        """Choose the Quest view: one or two different cameras, left to right."""
+        """Choose up to two cameras for the Quest view, left to right."""
         self.xr_cameras = validate_xr_cameras(cameras)
 
     def camera_topic(self, camera: str) -> str:
@@ -250,7 +251,7 @@ class TeleoperationConfig:
             (os.path.isfile(self.conda_setup), f"Conda setup script was not found: {self.conda_setup}"),
             (os.path.isdir(self.conda_env_dir), f"Conda environment was not found: {self.conda_env_dir}"),
             (os.path.isdir(self.teleop_dir), f"Project xr_teleop was not found: {self.teleop_dir}"),
-            (os.path.isfile(os.path.join(self.teleimager_dir, "cam_config_server.yaml")),
+            (not self.xr_cameras or os.path.isfile(self.camera_config_path),
              f"Camera config was not found in {self.teleimager_dir}"),
             (os.path.isfile(self.gripper_script), f"Gripper script was not found: {self.gripper_script}"),
             (os.path.isfile(self.script), f"Project teleoperation script was not found: {self.script}"),
@@ -277,8 +278,10 @@ class TeleoperationConfig:
             pitch, yaw = (float(value) for value in self.head_pose)
         except ValueError as exc:
             raise TeleoperationError("XR_TELEOP_HEAD_POSE must be two numbers: PITCH YAW (rad).") from exc
-        if abs(pitch) > 0.6 or abs(yaw) > 0.6:
-            raise TeleoperationError("XR_TELEOP_HEAD_POSE must stay within +-0.6 rad.")
+        try:
+            validate_head_pose(pitch, yaw)
+        except ValueError as exc:
+            raise TeleoperationError(f"XR_TELEOP_HEAD_POSE: {exc}") from exc
 
     def shell(self, command: str) -> List[str]:
         return [
@@ -333,6 +336,7 @@ class TeleoperationConfig:
             *([f"--second-gripper-id={self.second_gripper_id}"]
               if self.second_gripper_id and self.second_gripper_available else []),
             "--head-pose", *self.head_pose,
+            "--head-tracking" if self.head_tracking else "--no-head-tracking",
             f"--network-interface={self.network_interface}",
             f"--img-server-ip={xr_ip}",
             f"--xr-cameras={','.join(self.xr_camera_topics())}",
@@ -417,10 +421,11 @@ class RobotTeleoperationService:
                         f"{side} ID {servo_id}" for side, servo_id in config.grippers().items() if servo_id is not None
                     ) + f" ({config.gripper_port})",
                     "grippers": config.grippers(),
-                    "display_mode": "immersive",
+                    "display_mode": "immersive" if config.xr_cameras else "pass-through",
                     "network_interface": config.network_interface,
                     "wifi_interface": config.wifi_interface,
                     "head_pose": " ".join(config.head_pose),
+                    "head_tracking": config.head_tracking,
                     "xr_cameras": list(config.xr_cameras),
                 },
             }
@@ -470,14 +475,14 @@ class RobotTeleoperationService:
     def _read_output(self, process: subprocess.Popen, prefix: str) -> None:
         if process.stdout is None:
             return
-        for line in process.stdout:
-            line = line.rstrip()
-            if prefix == "camera" and self.CAMERA_READY_TEXT in line:
-                self._camera_ready.set()
-            if prefix == "camera" and line.startswith(self.CAMERA_UNAVAILABLE_TEXT):
-                # e.g. "CAMERA_UNAVAILABLE right_wrist_camera: not found or failed to initialise"
-                self._camera_warning(f"Camera {line[len(self.CAMERA_UNAVAILABLE_TEXT):].strip()}.")
-            self._log(f"[{prefix}] {line}")
+        with process.stdout as output:
+            for line in output:
+                line = line.rstrip()
+                if prefix == "camera" and self.CAMERA_READY_TEXT in line:
+                    self._camera_ready.set()
+                if prefix == "camera" and line.startswith(self.CAMERA_UNAVAILABLE_TEXT):
+                    self._camera_warning(f"Camera {line[len(self.CAMERA_UNAVAILABLE_TEXT):].strip()}.")
+                self._log(f"[{prefix}] {line}")
         if prefix == "camera" and self._camera_ready.is_set():
             code = process.wait()
             with self._lock:
@@ -585,9 +590,10 @@ class RobotTeleoperationService:
     def _run_session(self, config: TeleoperationConfig, input_mode: InputMode, xr_ip: str) -> None:
         try:
             self._check_gripper(config)
-            if not self._set_phase("starting_camera"):
-                return
-            self._start_camera(config)
+            if config.xr_cameras:
+                if not self._set_phase("starting_camera"):
+                    return
+                self._start_camera(config)
             if not self._set_phase("launching"):
                 return
             with self._lock:
@@ -817,7 +823,7 @@ class RobotTeleoperationService:
                 self._exit_code = process.returncode
             self._phase = "idle"
             self._tracking = False
-        self._log("[hub] Session closed (camera server stopped).")
+        self._log("[hub] Session closed.")
 
     def begin_tracking(self) -> Dict[str, object]:
         with self._lock:

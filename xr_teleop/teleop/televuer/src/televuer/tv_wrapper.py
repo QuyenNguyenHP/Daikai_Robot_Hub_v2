@@ -1,7 +1,10 @@
 import numpy as np
 from .televuer import TeleVuer
 from dataclasses import dataclass, field
+from time import monotonic
 from typing import Literal
+
+XR_POSE_MAX_AGE = 0.25
 """
 (basis) OpenXR Convention : y up, z back, x right. 
 (basis) Robot  Convention : z up, y left, x front.  
@@ -223,13 +226,16 @@ class TeleData:
     right_ctrl_bButton: bool = False       # True if B button is pressed
     right_ctrl_thumbstick: bool = False    # True if thumbstick button is pressed
     right_ctrl_thumbstickValue: np.ndarray = field(default_factory=lambda: np.zeros(2)) # 2D vector (x, y), normalized
+    head_pose_received_at: float = 0.0  # monotonic time, zero if using a fallback pose
+    arm_pose_ready: bool = False
 
 
 class TeleVuerWrapper:
     def __init__(self, use_hand_tracking: bool, binocular: bool=True, img_shape: tuple=(480, 1280), display_fps: float=30.0,
                        display_mode: Literal["immersive", "pass-through", "ego"]="immersive", zmq: bool=False, webrtc: bool=False, webrtc_url: str=None, 
                        cert_file: str=None, key_file: str=None, return_hand_rot_data: bool=False,
-                       arm_reference_mode: Literal["head_position", "head_yaw"]="head_yaw"):
+                       arm_reference_mode: Literal["head_position", "head_yaw"]="head_yaw",
+                       lock_arm_reference: bool=False):
         """
         TeleVuerWrapper is a wrapper for the TeleVuer class, which handles XR device's data suit for robot control.
         It initializes the TeleVuer instance with the specified parameters and provides a method to get motion state data.
@@ -248,6 +254,7 @@ class TeleVuerWrapper:
         :param arm_reference_mode: str, controls how wrist poses are expressed for IK.
             * "head_position": transfer from WORLD to HEAD with translation adjustment only.
             * "head_yaw": default mode; transfer from WORLD to HEAD with R_Brobot_world_head_yaw^T, ignoring pitch/roll.
+        :param lock_arm_reference: bool, use the first fresh headset pose as the arm reference for the session.
 
         Note:
 
@@ -277,15 +284,18 @@ class TeleVuerWrapper:
         self.use_hand_tracking = use_hand_tracking
         self.return_hand_rot_data = return_hand_rot_data
         self.arm_reference_mode = arm_reference_mode
+        self.lock_arm_reference = lock_arm_reference
+        self._arm_reference_pose = None
         self.tvuer = TeleVuer(use_hand_tracking=use_hand_tracking, binocular=binocular, img_shape=img_shape, display_fps=display_fps,
                               display_mode=display_mode, zmq=zmq, webrtc=webrtc, webrtc_url=webrtc_url, 
                               cert_file=cert_file, key_file=key_file)
         
-    def get_tele_data(self):
+    def get_tele_data(self, recenter_arm_reference=False):
         """
         Get processed motion state data from the TeleVuer instance.
 
         All returned data are transformed from the OpenXR Convention to the (Robot & Unitree) Convention.
+        Recenter a locked arm reference from a fresh headset sample when requested.
         """
         # Variable Naming Convention below,
         # ┌────────────┬───────────────────────────┬──────────────────────────────────┬────────────────────────────────────┬────────────────────────────────────┐
@@ -300,7 +310,32 @@ class TeleVuerWrapper:
         # └───────────────────────────────────┴─────────────────────┘
 
         # TeleVuer (Vuer) obtains all raw data under the (basis) OpenXR Convention.
-        Bxr_world_head, head_pose_is_valid = safe_mat_update(CONST_HEAD_POSE, self.tvuer.head_pose)
+        head_pose, head_pose_received_at = self.tvuer.head_pose_sample
+        Bxr_world_head, head_pose_is_valid = safe_mat_update(CONST_HEAD_POSE, head_pose)
+        if not head_pose_is_valid:
+            head_pose_received_at = 0.0
+        Brobot_world_head = T_ROBOT_OPENXR @ Bxr_world_head @ T_OPENXR_ROBOT
+        motion_data_ready = self.tvuer.motion_data_ready
+        arm_reference_pose = Brobot_world_head
+        arm_reference_ready = True
+        now = monotonic()
+        if self.lock_arm_reference:
+            # Capture the origin and heading together. Keep emitting the live headset
+            # pose for neck tracking while both wrists use this fixed reference.
+            if recenter_arm_reference:
+                self._arm_reference_pose = None
+            if (
+                self._arm_reference_pose is None
+                and motion_data_ready
+                and head_pose_received_at > 0.0
+                and 0 <= now - head_pose_received_at <= XR_POSE_MAX_AGE
+                and np.all(np.isfinite(Brobot_world_head))
+                and np.linalg.norm(Brobot_world_head[:2, 0]) >= 1e-3
+            ):
+                self._arm_reference_pose = Brobot_world_head
+            arm_reference_ready = self._arm_reference_pose is not None
+            if arm_reference_ready:
+                arm_reference_pose = self._arm_reference_pose
 
         # hand tracking
         if self.use_hand_tracking:
@@ -321,7 +356,6 @@ class TeleVuerWrapper:
             #   - Then, apply the rotation PoseMatrix_openxr in the OpenXR Convention (The function of PoseMatrix_openxr)
             #   - Finally, transform back to the Robot Convention (The function of T_{robot}_{openxr})
             #   - This results in the same rotation effect under the Robot Convention as in the OpenXR Convention.
-            Brobot_world_head = T_ROBOT_OPENXR @ Bxr_world_head @ T_OPENXR_ROBOT
             left_IPxr_Brobot_world_arm  = T_ROBOT_OPENXR @ left_IPxr_Bxr_world_arm @ T_OPENXR_ROBOT
             right_IPxr_Brobot_world_arm = T_ROBOT_OPENXR @ right_IPxr_Bxr_world_arm @ T_OPENXR_ROBOT
 
@@ -336,8 +370,8 @@ class TeleVuerWrapper:
             # The origin of the coordinate for IK Solve is near the WAIST joint motor. You can use teleop/robot_control/robot_arm_ik.py Unit_Test to visualize it.
             # Transfer IPunitree_Brobot_world_arm to IPunitree_Brobot_head_arm first, then translate the origin from HEAD to WAIST.
             # "head_yaw" additionally left-multiplies R_Brobot_world_head_yaw^T, ignoring pitch/roll.
-            left_IPunitree_Brobot_waist_arm = transform_IPunitree_Brobot_world_arm_to_head_then_waist(left_IPunitree_Brobot_world_arm, Brobot_world_head, self.arm_reference_mode)
-            right_IPunitree_Brobot_waist_arm = transform_IPunitree_Brobot_world_arm_to_head_then_waist(right_IPunitree_Brobot_world_arm, Brobot_world_head, self.arm_reference_mode)
+            left_IPunitree_Brobot_waist_arm = transform_IPunitree_Brobot_world_arm_to_head_then_waist(left_IPunitree_Brobot_world_arm, arm_reference_pose, self.arm_reference_mode)
+            right_IPunitree_Brobot_waist_arm = transform_IPunitree_Brobot_world_arm_to_head_then_waist(right_IPunitree_Brobot_world_arm, arm_reference_pose, self.arm_reference_mode)
 
             # -----------------------------------hand position----------------------------------------
             if left_arm_is_valid and right_arm_is_valid:
@@ -397,13 +431,15 @@ class TeleVuerWrapper:
                 right_Brobot_arm_hand_rot = None
             return TeleData(
                 head_pose=Brobot_world_head,
+                head_pose_received_at=head_pose_received_at,
+                arm_pose_ready=arm_reference_ready and left_arm_is_valid and right_arm_is_valid,
                 left_wrist_pose=left_IPunitree_Brobot_waist_arm,
                 right_wrist_pose=right_IPunitree_Brobot_waist_arm,
                 left_hand_pos=left_IPunitree_Brobot_arm_hand_pos,
                 right_hand_pos=right_IPunitree_Brobot_arm_hand_pos,
                 left_hand_rot=left_Brobot_arm_hand_rot,
                 right_hand_rot=right_Brobot_arm_hand_rot,
-                motion_data_ready=self.tvuer.motion_data_ready,
+                motion_data_ready=motion_data_ready,
                 left_hand_pinch=self.tvuer.left_hand_pinch,
                 left_hand_pinchValue=self.tvuer.left_hand_pinchValue * 100.0,
                 left_hand_squeeze=self.tvuer.left_hand_squeeze,
@@ -416,11 +452,12 @@ class TeleVuerWrapper:
         # controller tracking
         else:
             # Controller pose data directly follows the (initial pose) Unitree Humanoid Arm URDF Convention (thus no transform is needed).
-            left_IPunitree_Bxr_world_arm, left_arm_is_valid  = safe_mat_update(CONST_LEFT_ARM_POSE, self.tvuer.left_arm_pose)
-            right_IPunitree_Bxr_world_arm, right_arm_is_valid = safe_mat_update(CONST_RIGHT_ARM_POSE, self.tvuer.right_arm_pose)
+            left_pose, right_pose, controller_received_at = self.tvuer.controller_pose_sample
+            controllers_fresh = controller_received_at > 0 and 0 <= now - controller_received_at <= XR_POSE_MAX_AGE
+            left_IPunitree_Bxr_world_arm, left_arm_is_valid = safe_mat_update(CONST_LEFT_ARM_POSE, left_pose)
+            right_IPunitree_Bxr_world_arm, right_arm_is_valid = safe_mat_update(CONST_RIGHT_ARM_POSE, right_pose)
 
             # Change basis convention
-            Brobot_world_head = T_ROBOT_OPENXR @ Bxr_world_head @ T_OPENXR_ROBOT
             left_IPunitree_Brobot_world_arm  = T_ROBOT_OPENXR @ left_IPunitree_Bxr_world_arm @ T_OPENXR_ROBOT
             right_IPunitree_Brobot_world_arm = T_ROBOT_OPENXR @ right_IPunitree_Bxr_world_arm @ T_OPENXR_ROBOT
 
@@ -428,13 +465,15 @@ class TeleVuerWrapper:
             # The origin of the coordinate for IK Solve is near the WAIST joint motor. You can use teleop/robot_control/robot_arm_ik.py Unit_Test to check it.
             # Transfer IPunitree_Brobot_world_arm to IPunitree_Brobot_head_arm first, then translate the origin from HEAD to WAIST.
             # "head_yaw" additionally left-multiplies R_Brobot_world_head_yaw^T, ignoring pitch/roll.
-            left_IPunitree_Brobot_waist_arm = transform_IPunitree_Brobot_world_arm_to_head_then_waist(left_IPunitree_Brobot_world_arm, Brobot_world_head, self.arm_reference_mode)
-            right_IPunitree_Brobot_waist_arm = transform_IPunitree_Brobot_world_arm_to_head_then_waist(right_IPunitree_Brobot_world_arm, Brobot_world_head, self.arm_reference_mode)
+            left_IPunitree_Brobot_waist_arm = transform_IPunitree_Brobot_world_arm_to_head_then_waist(left_IPunitree_Brobot_world_arm, arm_reference_pose, self.arm_reference_mode)
+            right_IPunitree_Brobot_waist_arm = transform_IPunitree_Brobot_world_arm_to_head_then_waist(right_IPunitree_Brobot_world_arm, arm_reference_pose, self.arm_reference_mode)
             return TeleData(
                 head_pose=Brobot_world_head,
+                head_pose_received_at=head_pose_received_at,
+                arm_pose_ready=arm_reference_ready and controllers_fresh and left_arm_is_valid and right_arm_is_valid,
                 left_wrist_pose=left_IPunitree_Brobot_waist_arm,
                 right_wrist_pose=right_IPunitree_Brobot_waist_arm,
-                motion_data_ready=self.tvuer.motion_data_ready,
+                motion_data_ready=motion_data_ready,
                 left_ctrl_trigger=self.tvuer.left_ctrl_trigger,
                 left_ctrl_triggerValue=10.0 - self.tvuer.left_ctrl_triggerValue * 10,
                 left_ctrl_squeeze=self.tvuer.left_ctrl_squeeze,

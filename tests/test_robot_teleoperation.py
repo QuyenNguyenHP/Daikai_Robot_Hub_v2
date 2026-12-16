@@ -175,22 +175,40 @@ class TeleoperationLifecycleTests(unittest.TestCase):
         self.assertIn("[teleop] cmd CMD_STOP", final["output"])
 
     def test_chosen_cameras_get_a_session_config_that_is_removed_afterwards(self):
-        status = self.service.start("controller", ["robot", "gripper"])
-        self.assertEqual(status["config"]["xr_cameras"], ["robot", "gripper"])
-        self.assertTrue(wait_for(lambda: self.service.status()["phase"] == "ready"))
-        path = self.session_camera_config
-        self.assertTrue(path and os.path.isfile(path))
         import yaml
-        with open(path) as handle:
-            cameras = yaml.safe_load(handle)
-        enabled = [topic for topic, cfg in cameras.items() if isinstance(cfg, dict) and cfg.get("enable_zmq")]
-        self.assertEqual(sorted(enabled), ["right_wrist_camera", "robot_camera"])
-        self.service.stop()
-        self.assertTrue(wait_for(lambda: not self.service.status()["running"], 20))
-        self.assertFalse(os.path.exists(path))
+        for selected, topics in (
+            (["robot"], {"robot_camera"}),
+            (["robot", "gripper"], {"robot_camera", "right_wrist_camera"}),
+        ):
+            with self.subTest(selected=selected):
+                status = self.service.start("controller", selected)
+                self.assertEqual(status["config"]["xr_cameras"], selected)
+                self.assertTrue(wait_for(lambda: self.service.status()["phase"] == "ready"))
+                path = self.session_camera_config
+                self.assertTrue(path and os.path.isfile(path))
+                with open(path) as handle:
+                    cameras = yaml.safe_load(handle)
+                enabled = {topic for topic, cfg in cameras.items() if isinstance(cfg, dict) and cfg.get("enable_zmq")}
+                self.assertEqual(enabled, topics)
+                self.service.stop()
+                self.assertTrue(wait_for(lambda: not self.service.status()["running"], 20))
+                self.assertFalse(os.path.exists(path))
+
+    def test_camera_free_session_skips_camera_startup_and_accepts_tracking(self):
+        with patch.object(self.service, "_start_camera") as start_camera:
+            self.service.start("controller", [])
+            self.assertTrue(wait_for(lambda: self.service.status()["phase"] == "ready"))
+            status = self.service.status()
+            self.assertFalse(status["camera_running"])
+            self.assertEqual(status["config"]["xr_cameras"], [])
+            self.assertEqual(status["config"]["display_mode"], "pass-through")
+            self.assertTrue(self.service.begin_tracking()["tracking"])
+            self.service.stop()
+            self.assertTrue(wait_for(lambda: not self.service.status()["running"], 20))
+            start_camera.assert_not_called()
 
     def test_invalid_camera_choice_is_rejected_before_launch(self):
-        for cameras in ([], ["d415", "gripper", "robot"], ["d415", "d415"], ["webcam"]):
+        for cameras in (["d415", "gripper", "robot"], ["d415", "d415"], ["webcam"]):
             with self.assertRaises(TeleoperationRequestError):
                 self.service.start("controller", cameras)
         self.assertFalse(self.service.status()["running"])
@@ -327,6 +345,15 @@ class TeleoperationLifecycleTests(unittest.TestCase):
 
 
 class TeleoperationConfigTests(unittest.TestCase):
+    def test_head_tracking_is_enabled_by_default_and_can_be_disabled(self):
+        for setting, enabled in (("", True), ("0", False), ("1", True)):
+            with self.subTest(setting=setting), patch.dict(os.environ, {"XR_TELEOP_HEAD_TRACKING": setting}):
+                config = TeleoperationConfig()
+                self.assertEqual(config.head_tracking, enabled)
+                command = config.teleop_command("1.2.3.4")[-1]
+                self.assertEqual("--head-tracking" in command, enabled)
+                self.assertEqual("--no-head-tracking" in command, not enabled)
+
     def test_teleop_command_matches_quest_launcher_in_motion_mode(self):
         with patch.dict(os.environ, {"XR_TELEOP_NETWORK_INTERFACE": "enp4s0"}):
             config = TeleoperationConfig()
@@ -386,6 +413,7 @@ class TeleoperationConfigTests(unittest.TestCase):
 
     def test_camera_choice_keeps_click_order_and_defaults_to_d415_and_gripper(self):
         self.assertEqual(validate_xr_cameras(None), ["d415", "gripper"])
+        self.assertEqual(validate_xr_cameras([]), [])
         self.assertEqual(validate_xr_cameras(["gripper", "d415"]), ["gripper", "d415"])
         self.assertEqual(validate_xr_cameras(["robot"]), ["robot"])
         with patch.dict(os.environ, {"XR_TELEOP_NETWORK_INTERFACE": "enp4s0"}):
@@ -393,6 +421,8 @@ class TeleoperationConfigTests(unittest.TestCase):
         self.assertIn("--xr-cameras=head_camera,right_wrist_camera", config.teleop_command("1.2.3.4")[-1])
         config.set_xr_cameras(["robot", "d415"])
         self.assertIn("--xr-cameras=robot_camera,head_camera", config.teleop_command("1.2.3.4")[-1])
+        config.set_xr_cameras([])
+        self.assertIn(" --xr-cameras= ", config.teleop_command("1.2.3.4")[-1])
 
     def test_session_config_enables_only_the_chosen_cameras(self):
         config = TeleoperationConfig()
@@ -426,7 +456,12 @@ class TeleoperationConfigTests(unittest.TestCase):
         with patch.dict(os.environ, {"XR_TELEOP_HEAD_POSE": "0.9 0", "XR_TELEOP_NETWORK_INTERFACE": "x"}), \
              patch("os.path.isfile", return_value=True), patch("os.path.isdir", return_value=True), \
              patch("os.path.exists", return_value=True), patch("os.access", return_value=True):
-            with self.assertRaisesRegex(TeleoperationError, "0.6 rad"):
+            with self.assertRaisesRegex(TeleoperationError, "0.62832 rad"):
+                TeleoperationConfig().validate()
+            os.environ["XR_TELEOP_HEAD_POSE"] = "-0.62832 2.0071"
+            TeleoperationConfig().validate()
+            os.environ["XR_TELEOP_HEAD_POSE"] = "0 -2.008"
+            with self.assertRaisesRegex(TeleoperationError, "2.0071 rad"):
                 TeleoperationConfig().validate()
 
     def test_missing_robot_interface_is_rejected(self):

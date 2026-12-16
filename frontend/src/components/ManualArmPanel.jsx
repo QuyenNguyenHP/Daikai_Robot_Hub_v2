@@ -14,7 +14,7 @@ const grippers = [
 const initialOpening = Object.fromEntries(grippers.map(g => [g.side, g.max]))
 const angle = (value) => Number.isFinite(value) ? `${(value * 180 / Math.PI).toFixed(1)}°` : '—'
 
-export function ManualArmPanel() {
+export function ManualArmPanel({ questUsesGripperCamera = false }) {
   const [joints, setJoints] = useState({})
   const [measured, setMeasured] = useState(null)
   const [settings, setSettings] = useState(null)
@@ -28,6 +28,12 @@ export function ManualArmPanel() {
   const [cameraOpen, setCameraOpen] = useState(false)
   const [cameraError, setCameraError] = useState(false)
   const [cameraRotation, setCameraRotation] = useState(180)
+  useEffect(() => {
+    if (questUsesGripperCamera) {
+      setCameraOpen(false)
+      setCameraError(false)
+    }
+  }, [questUsesGripperCamera])
   const inFlight = useRef(false)
   const holding = useRef(false)
   const pendingPose = useRef(null)
@@ -260,7 +266,7 @@ export function ManualArmPanel() {
         <div className="gripper-camera-heading">
           <h3>Gripper camera</h3>
           <div className="gripper-camera-actions">
-            <button type="button" className="button secondary" onClick={() => {
+            <button type="button" className="button secondary" disabled={questUsesGripperCamera} onClick={() => {
               setCameraError(false)
               setCameraOpen(open => !open)
             }}>{cameraOpen ? 'Stop camera' : 'Start camera'}</button>
@@ -271,7 +277,8 @@ export function ManualArmPanel() {
           </div>
         </div>
         <div className="gripper-camera-view">
-          {cameraOpen ? <img src={getGripperCameraUrl()} alt="Live view of the gripper"
+          {questUsesGripperCamera ? <p role="status">Gripper camera reserved for the Quest view.</p>
+            : cameraOpen ? <img src={getGripperCameraUrl()} alt="Live view of the gripper"
             className={cameraRotation % 180 === 0 ? undefined : 'gripper-camera-portrait'}
             style={{ '--camera-rotation': `${cameraRotation}deg` }}
             onError={() => { setCameraOpen(false); setCameraError(true) }} />
