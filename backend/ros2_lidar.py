@@ -31,6 +31,9 @@ REPOSITORY = Path(__file__).resolve().parents[1]
 LAUNCH_DIRECTORY = Path(__file__).resolve().parent / 'ros2_lidar'
 MAP_NAME = re.compile(r'^[A-Za-z0-9_-]{1,40}$')
 MODES = ('off', 'mapping', 'navigation')
+# On the R1 head mount the lidar's 0° points to the robot's left: rotate the
+# scan +90° about z so robot forward (base_link +x) is the lidar's -90° side.
+LIDAR_YAW_DEFAULT = math.pi / 2
 # Self-filter box margin beyond the gate footprint (metres).
 SELF_FILTER_MARGIN = 0.03
 
@@ -78,7 +81,7 @@ class Ros2LidarService:
         self.serial_port = os.getenv('R1_LIDAR_SERIAL_PORT') or default_serial_port()
         self.mount = {
             'x': env_float('R1_LIDAR_X', 0.0), 'y': env_float('R1_LIDAR_Y', 0.0),
-            'z': env_float('R1_LIDAR_Z', 1.30), 'yaw': env_float('R1_LIDAR_YAW', 0.0),
+            'z': env_float('R1_LIDAR_Z', 1.30), 'yaw': env_float('R1_LIDAR_YAW', LIDAR_YAW_DEFAULT),
             'roll': env_float('R1_LIDAR_ROLL', 0.0),
         }
         self.maps_directory = Path(maps_directory or os.getenv('R1_MAPS_DIR', str(REPOSITORY / 'data/maps')))

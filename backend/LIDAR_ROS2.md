@@ -94,8 +94,9 @@ handover exclude one another.
 
 1. **Start lidar**. In the local view, forward is up. Put an object in front
    of the robot and check that it appears above the blue footprint. If not,
-   set `R1_LIDAR_YAW` (for example `3.14159` when the lidar's 0° points
-   backwards) and restart the backend. With nothing near the robot, every
+   set `R1_LIDAR_YAW` and restart the backend. The default `1.5708` (+90°)
+   matches the R1 head mount, where the lidar's 0° points to the robot's left;
+   use `0` if it points forward and `3.14159` if it points backwards. With nothing near the robot, every
    direction should read CLEAR. Otherwise enlarge `R1_LIDAR_SELF_BOX` and the
    gate footprint.
 2. **Start mapping**, then walk the robot slowly through the area with the
@@ -113,7 +114,7 @@ handover exclude one another.
 | --- | --- | --- |
 | `R1_LIDAR_SERIAL_PORT` | first `/dev/serial/by-id/*CP210*`, else `/dev/ttyUSB0` | lidar port |
 | `R1_LIDAR_X`, `R1_LIDAR_Y`, `R1_LIDAR_Z` | `0`, `0`, `1.30` | lidar position in `base_link` (m) |
-| `R1_LIDAR_YAW`, `R1_LIDAR_ROLL` | `0`, `0` | mounting angles (rad); roll `3.14159` = upside down |
+| `R1_LIDAR_YAW`, `R1_LIDAR_ROLL` | `1.5708`, `0` | mounting angles (rad); yaw +90° = lidar 0° points to the robot's left; roll `3.14159` = upside down |
 | `R1_LIDAR_SELF_BOX` | `0.23,0.23,0.33` | robot box removed from the scan: front, rear, half width (m) |
 | `R1_LIDAR_WS` | `~/ros2_lidar_ws` | colcon workspace (its `install` is overlaid) |
 | `R1_MAPS_DIR` | `data/maps` | |

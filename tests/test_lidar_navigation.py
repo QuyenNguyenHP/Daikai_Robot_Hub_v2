@@ -126,6 +126,24 @@ class ServiceGateTests(unittest.TestCase):
             self.assertEqual(len(service.self_filter_box()), 3)
 
 
+class MountTests(unittest.TestCase):
+    def test_default_yaw_turns_lidar_right_side_into_robot_front(self):
+        import math
+        if 'R1_LIDAR_YAW' in __import__('os').environ:
+            self.skipTest('R1_LIDAR_YAW overrides the default')
+        # Same transform as ros2_lidar_worker.self_filter_mask (unflipped mount).
+        to_base = lambda r, a, yaw: (r * math.cos(a + yaw), r * math.sin(a + yaw))
+        service = Ros2LidarService(maps_directory=tempfile.mkdtemp())
+        yaw = service.mount['yaw']
+        self.assertAlmostEqual(yaw, math.pi / 2)
+        # A return at the lidar's -90° (its right) is straight ahead of the robot,
+        # and one at the lidar's 0° is on the robot's left.
+        front = to_base(1.0, -math.pi / 2, yaw)
+        left = to_base(1.0, 0.0, yaw)
+        self.assertAlmostEqual(front[0], 1.0); self.assertAlmostEqual(front[1], 0.0)
+        self.assertAlmostEqual(left[0], 0.0); self.assertAlmostEqual(left[1], 1.0)
+
+
 class StreamGateTests(unittest.TestCase):
     def stream(self, gate, targets):
         service = RobotControlService(network_interface='test')
