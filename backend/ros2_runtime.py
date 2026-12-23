@@ -77,9 +77,11 @@ def ros_environment(overlays=()):
     env['ROS_DOMAIN_ID'] = env.get('R1_CAMERA_ROS_DOMAIN_ID', '42')
     # ROS package hooks default this to 0; our camera workers default to local.
     env['ROS_LOCALHOST_ONLY'] = localhost_only
+    # Every ROS process is one participant; Nav2, the lidar stack and the camera
+    # together exceed Cyclone's default of 10 automatic participant indices.
     if env.get('RMW_IMPLEMENTATION') == 'rmw_cyclonedds_cpp' and env['ROS_LOCALHOST_ONLY'] == '1' and not env.get('CYCLONEDDS_URI'):
         env['CYCLONEDDS_URI'] = ('<CycloneDDS><Domain><General><NetworkInterfaceAddress>lo</NetworkInterfaceAddress>'
-                                '<AllowMulticast>false</AllowMulticast></General><Discovery><ParticipantIndex>auto</ParticipantIndex>'
+                                '<AllowMulticast>false</AllowMulticast></General><Discovery><ParticipantIndex>auto</ParticipantIndex><MaxAutoParticipantIndex>64</MaxAutoParticipantIndex>'
                                 '<Peers><Peer Address="localhost"/></Peers></Discovery></Domain></CycloneDDS>')
     env['OMP_NUM_THREADS'] = '1'
     env['OPENBLAS_NUM_THREADS'] = '1'

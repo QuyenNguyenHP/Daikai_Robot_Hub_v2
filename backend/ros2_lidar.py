@@ -64,7 +64,7 @@ class Ros2LidarService:
         self._gate_lock = threading.Lock()
         self._launcher = ThreadPoolExecutor(max_workers=1, thread_name_prefix='lidar-launcher')
         self._processes = {}
-        self._logs = deque(maxlen=60)
+        self._logs = deque(maxlen=200)
         self._directory = None
         self._armed = False
         self._mode = 'off'

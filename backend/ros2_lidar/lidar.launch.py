@@ -26,8 +26,9 @@ def generate_launch_description():
         # static_transform_publisher x y z yaw pitch roll parent child (Foxy argument order)
         Node(package='tf2_ros', executable='static_transform_publisher', name='base_to_laser',
              arguments=[args['x'], args['y'], args['z'], args['yaw'], '0', args['roll'], 'base_link', 'laser']),
+        # rf2o warns at 10 Hz until the first scan arrives; keep its errors only.
         Node(package='rf2o_laser_odometry', executable='rf2o_laser_odometry_node', name='rf2o_laser_odometry',
-             output='screen',
+             output='screen', arguments=['--ros-args', '--log-level', 'error'],
              parameters=[{'laser_scan_topic': '/scan_filtered', 'odom_topic': '/odom', 'publish_tf': True,
                           'base_frame_id': 'base_link', 'odom_frame_id': 'odom', 'init_pose_from_topic': '',
                           'freq': 10.0}]),

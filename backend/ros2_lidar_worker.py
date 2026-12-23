@@ -247,7 +247,7 @@ class LidarBridge(Node):
             path.unlink()
             result = {'id': request.get('id'), 'ok': True, 'error': None}
             try:
-                result.update(self.handle(request) or {})
+                result.update(self.process_request(request) or {})
             except Exception as exc:  # reported to the backend, never retried here
                 result.update(ok=False, error=str(exc))
             atomic_json(self.acks / ('%s.json' % request.get('id')), result)
@@ -259,7 +259,7 @@ class LidarBridge(Node):
         message.orientation.z = math.sin(yaw / 2.0)
         message.orientation.w = math.cos(yaw / 2.0)
 
-    def handle(self, request):
+    def process_request(self, request):
         kind = request.get('type')
         if kind == 'goal':
             if not self.navigator.server_is_ready():
