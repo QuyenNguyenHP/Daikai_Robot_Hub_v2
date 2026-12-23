@@ -27,7 +27,8 @@ clone https://github.com/SteveMacenski/slam_toolbox.git foxy-devel slam_toolbox
 
 # Foxy ships tf2_geometry_msgs.h only; rf2o's ros2 branch includes the .hpp.
 if [ ! -f /opt/ros/foxy/include/tf2_geometry_msgs/tf2_geometry_msgs.hpp ]; then
-  grep -rl 'tf2_geometry_msgs/tf2_geometry_msgs.hpp' "$SRC/rf2o_laser_odometry" | \
+  # Already patched on a re-run: grep finds nothing, which is fine.
+  { grep -rl 'tf2_geometry_msgs/tf2_geometry_msgs.hpp' "$SRC/rf2o_laser_odometry" || true; } | \
     xargs -r sed -i 's#tf2_geometry_msgs/tf2_geometry_msgs.hpp#tf2_geometry_msgs/tf2_geometry_msgs.h#'
 fi
 
