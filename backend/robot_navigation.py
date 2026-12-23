@@ -1,0 +1,184 @@
+"""Drive the robot along a move_base plan, through the shared command controller.
+
+move_base only proposes /cmd_vel. This service forwards it to
+RobotControlService.stream_velocity while all of these hold:
+  * a browser lease is renewed (heartbeat at least every LEASE_SECONDS),
+  * the newest cmd_vel is younger than CMD_VEL_MAX_AGE,
+  * the goal is still active in move_base.
+stream_velocity adds the live FSM check, speed limits and the lidar gate.
+A failure or unknown outcome ends the session with a zero command; nothing is
+retried automatically.
+"""
+import math
+import secrets
+import threading
+import time
+
+ZERO = (0.0, 0.0, 0.0)
+LEASE_SECONDS = 2.0
+CMD_VEL_MAX_AGE = 0.5
+MAX_LINEAR = 0.3
+MAX_TURN = 0.6
+GOAL_TIMEOUT_SECONDS = 600.0
+FINAL_STATES = {'SUCCEEDED', 'ABORTED', 'REJECTED', 'PREEMPTED', 'RECALLED', 'LOST', 'CANCELLED'}
+
+
+class NavigationError(RuntimeError):
+    pass
+
+
+def clamp(value, limit):
+    return max(-limit, min(limit, value))
+
+
+def command_from(navigation, *, now_age_limit=CMD_VEL_MAX_AGE, max_linear=MAX_LINEAR, max_turn=MAX_TURN):
+    """Bounded (vx, 0, wz) from the newest cmd_vel, or ZERO when stale/invalid."""
+    command = navigation.get('cmd_vel') if isinstance(navigation, dict) else None
+    if not isinstance(command, dict):
+        return ZERO, 'Waiting for move_base velocity'
+    try:
+        age = float(command['age_s'])
+        vx, wz = float(command['vx']), float(command['wz'])
+    except (KeyError, TypeError, ValueError):
+        return ZERO, 'Invalid move_base velocity'
+    if not all(math.isfinite(v) for v in (age, vx, wz)) or not 0 <= age <= now_age_limit:
+        return ZERO, 'Stopped: move_base velocity stale'
+    # Lateral velocity is not used: the planner is configured non-holonomic.
+    return (clamp(vx, max_linear), 0.0, clamp(wz, max_turn)), 'Following plan'
+
+
+class RobotNavigationService:
+    def __init__(self, lidar, controller):
+        self.lidar = lidar
+        self.controller = controller
+        self._lock = threading.Lock()
+        self._stop = threading.Event()
+        self._thread = None
+        self._token = None
+        self._lease_at = 0.0
+        self._state = 'Stopped'
+        self._error = None
+        self._velocity = ZERO
+        self._goal = None
+        self._result = None
+
+    def status(self):
+        with self._lock:
+            running = self._thread is not None and self._thread.is_alive()
+            return {'running': running, 'stop_requested': running and self._stop.is_set(),
+                    'state': self._state, 'error': self._error, 'velocity': list(self._velocity),
+                    'goal': self._goal, 'result': self._result,
+                    'lease_remaining_seconds': max(0.0, LEASE_SECONDS - (time.monotonic() - self._lease_at)) if running else 0.0}
+
+    def start(self, x, y, yaw, *, max_linear=MAX_LINEAR, max_turn=MAX_TURN):
+        values = (x, y, yaw, max_linear, max_turn)
+        if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in values):
+            raise NavigationError('Goal and limits must be finite numbers.')
+        if not (0 < max_linear <= MAX_LINEAR and 0 < max_turn <= MAX_TURN):
+            raise NavigationError('Speed limits must be within %.1f m/s and %.1f rad/s.' % (MAX_LINEAR, MAX_TURN))
+        with self._lock:
+            if self._thread is not None and self._thread.is_alive():
+                raise NavigationError('Navigation is already running.')
+            if not self.controller.network_interface:
+                raise NavigationError('UNITREE_NETWORK_INTERFACE is not configured.')
+        status = self.lidar.status()
+        if status['mode'] != 'navigation' or not status['running']:
+            raise NavigationError('Start the lidar and navigation on a saved map first.')
+        if not status['gate']['fresh']:
+            raise NavigationError('Lidar scan is not fresh.')
+        if not status['gate']['enabled']:
+            raise NavigationError('Enable the lidar safety gate before navigating.')
+        pose = status.get('pose') or {}
+        if pose.get('age_s') is None or pose['age_s'] > 1.0:
+            raise NavigationError('Robot pose on the map is not available yet. Set the initial pose.')
+        try:
+            self.lidar.send_goal(x, y, yaw)
+        except Exception:
+            # Unknown outcome: make sure move_base is not left with a live goal.
+            try:
+                self.lidar.cancel_goal()
+            except Exception:
+                pass
+            raise
+        with self._lock:
+            self._token = secrets.token_urlsafe(24)
+            self._lease_at = time.monotonic()
+            self._state = 'Waiting for a plan'
+            self._error = None
+            self._result = None
+            self._velocity = ZERO
+            self._goal = [x, y, yaw]
+            self._stop.clear()
+            self._thread = threading.Thread(target=self._run, args=(max_linear, max_turn),
+                                            name='robot-navigation', daemon=True)
+            self._thread.start()
+            token = self._token
+        return dict(self.status(), lease_token=token)
+
+    def heartbeat(self, token):
+        with self._lock:
+            if not self._token or not secrets.compare_digest(token, self._token) or self._stop.is_set():
+                raise NavigationError('Navigation session expired. Start a new goal.')
+            if time.monotonic() - self._lease_at > LEASE_SECONDS:
+                self._stop.set()
+                raise NavigationError('Navigation session expired. Start a new goal.')
+            self._lease_at = time.monotonic()
+        return self.status()
+
+    def _run(self, max_linear, max_turn):
+        started = time.monotonic()
+
+        def target(dt):
+            with self._lock:
+                expired = time.monotonic() - self._lease_at > LEASE_SECONDS
+            if expired:
+                with self._lock:
+                    self._state = 'Stopped: browser connection expired'
+                self._stop.set()
+                return None
+            if time.monotonic() - started > GOAL_TIMEOUT_SECONDS:
+                raise NavigationError('Goal timeout reached. Robot stopped.')
+            if not self.lidar.navigation_active():
+                raise NavigationError('Lidar or navigation stopped.')
+            navigation = self.lidar.navigation()
+            state = navigation.get('state')
+            if state in FINAL_STATES:
+                with self._lock:
+                    self._result = state
+                    self._state = 'Goal reached' if state == 'SUCCEEDED' else 'Stopped: move_base %s %s' % (
+                        state.lower(), navigation.get('status_text') or '')
+                return None
+            velocity, label = command_from(navigation, max_linear=max_linear, max_turn=max_turn)
+            with self._lock:
+                self._state = label
+                self._velocity = velocity
+            return velocity
+
+        try:
+            self.controller.stream_velocity(target, stop_event=self._stop, recheck_locomotion=True)
+        except Exception as exc:
+            with self._lock:
+                self._error = str(exc)
+                self._state = 'Fault: stopped; start a new goal explicitly'
+        finally:
+            try:
+                state = (self.lidar.navigation() or {}).get('state')
+                if state not in FINAL_STATES:
+                    self.lidar.cancel_goal()
+            except Exception as exc:
+                with self._lock:
+                    self._error = self._error or 'Could not cancel the move_base goal: %s' % exc
+            with self._lock:
+                self._velocity = ZERO
+                self._token = None
+                if self._state in ('Waiting for a plan', 'Following plan', 'Waiting for move_base velocity'):
+                    self._state = 'Stopped'
+
+    def stop(self):
+        self._stop.set()
+        return self.status()
+
+    def shutdown(self):
+        self.stop()
+        if self._thread is not None:
+            self._thread.join(timeout=5.0)

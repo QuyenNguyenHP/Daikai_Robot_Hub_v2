@@ -1,0 +1,18 @@
+# R1 footprint in base_link (metres). Keep in step with the Hub lidar gate.
+footprint: [[0.20, 0.30], [0.20, -0.30], [-0.20, -0.30], [-0.20, 0.30]]
+footprint_padding: 0.03
+transform_tolerance: 0.4
+obstacle_layer:
+  observation_sources: scan
+  scan:
+    topic: scan_filtered
+    sensor_frame: laser
+    data_type: LaserScan
+    marking: true
+    clearing: true
+    obstacle_range: 4.0
+    raytrace_range: 6.0
+    inf_is_valid: true
+inflation_layer:
+  inflation_radius: 0.45
+  cost_scaling_factor: 6.0

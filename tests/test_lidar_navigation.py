@@ -1,0 +1,236 @@
+"""Lidar gate, navigation session and ROS1 service checks. No ROS, no robot motion."""
+import json
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+from unittest.mock import Mock, patch
+
+from backend import lidar_gate
+from backend.robot_control import RobotControlService, RobotControlError
+from backend.robot_navigation import RobotNavigationService, NavigationError, command_from, ZERO
+from backend.ros1_lidar import Ros1LidarService, Ros1LidarError
+
+SETTINGS = dict(lidar_gate.DEFAULT_SETTINGS)
+
+
+def wall(x_from, x_to, y, step=0.01):
+    return [(x_from + i * step, y) for i in range(int((x_to - x_from) / step) + 1)]
+
+
+class GateTests(unittest.TestCase):
+    def test_obstacle_ahead_blocks_forward_only(self):
+        points = [(0.20 + 0.4, y / 100) for y in range(-10, 11)]   # 0.4 m beyond the footprint
+        directions = lidar_gate.evaluate(points, SETTINGS)
+        self.assertTrue(directions['front']['blocked'])
+        self.assertFalse(directions['rear']['blocked'])
+        self.assertEqual(lidar_gate.apply((0.3, 0.0, 0.5), directions), ((0.0, 0.0, 0.5), ['front']))
+        self.assertEqual(lidar_gate.apply((-0.2, 0.0, 0.0), directions)[0], (-0.2, 0.0, 0.0))
+
+    def test_single_noise_point_does_not_block(self):
+        directions = lidar_gate.evaluate([(0.5, 0.0), (0.5, 0.0)], SETTINGS)
+        self.assertFalse(directions['front']['blocked'])
+
+    def test_points_beyond_stop_distance_or_corridor_do_not_block(self):
+        far = [(0.20 + 0.9, y / 100) for y in range(-10, 11)]
+        aside = [(0.6, 0.30 + 0.10 + 0.2 + i / 100) for i in range(10)]   # outside corridor width
+        directions = lidar_gate.evaluate(far + aside, SETTINGS)
+        self.assertFalse(directions['front']['blocked'])
+        self.assertAlmostEqual(directions['front']['nearest_m'], 0.9, places=3)
+
+    def test_self_hits_inside_footprint_are_ignored(self):
+        own_arms = [(0.1, y / 100) for y in range(-25, 26)]
+        directions = lidar_gate.evaluate(own_arms, SETTINGS)
+        self.assertFalse(any(d['blocked'] for d in directions.values()))
+
+    def test_side_and_rear_corridors(self):
+        left = [(x / 100, 0.30 + 0.15) for x in range(-15, 16)]
+        directions = lidar_gate.evaluate(left, SETTINGS)
+        self.assertTrue(directions['left']['blocked'])
+        self.assertEqual(lidar_gate.apply((0.0, 0.2, 0.0), directions)[0], (0.0, 0.0, 0.0))
+        self.assertEqual(lidar_gate.apply((0.0, -0.2, 0.0), directions)[0], (0.0, -0.2, 0.0))
+
+    def test_settings_validation(self):
+        with self.assertRaises(ValueError):
+            lidar_gate.validate_settings({'front_stop_m': 0.05})
+        with self.assertRaises(ValueError):
+            lidar_gate.validate_settings({'unknown': 1})
+        with self.assertRaises(ValueError):
+            lidar_gate.validate_settings({'enabled': 1})
+        self.assertEqual(lidar_gate.validate_settings({'min_points': 5.0})['min_points'], 5)
+
+
+class ServiceGateTests(unittest.TestCase):
+    def service_with_scan(self, points, age=0.0, running=True):
+        service = Ros1LidarService(maps_directory=tempfile.mkdtemp())
+        service._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(service._directory.cleanup)
+        (Path(service._directory.name) / 'scan.json').write_text(json.dumps(
+            {'received_at': time.monotonic() - age, 'points': points}))
+        service._armed = True
+        service._alive = lambda name: running
+        return service
+
+    def test_disarmed_gate_passes_through(self):
+        service = Ros1LidarService(maps_directory=tempfile.mkdtemp())
+        self.assertEqual(service.autonomous_gate((0.3, 0.0, 0.0)), (0.3, 0.0, 0.0))
+
+    def test_armed_gate_stops_on_stale_scan_or_dead_driver(self):
+        clear = [(3.0, 0.0)]
+        self.assertEqual(self.service_with_scan(clear, age=1.0).autonomous_gate((0.3, 0.0, 0.4)), ZERO)
+        self.assertEqual(self.service_with_scan(clear, running=False).autonomous_gate((0.3, 0.0, 0.4)), ZERO)
+        self.assertEqual(self.service_with_scan(clear).autonomous_gate((0.3, 0.0, 0.4)), (0.3, 0.0, 0.4))
+
+    def test_armed_gate_blocks_forward_into_obstacle(self):
+        service = self.service_with_scan([(0.6, y / 100) for y in range(-5, 6)])
+        self.assertEqual(service.autonomous_gate((0.3, 0.0, 0.4)), (0.0, 0.0, 0.4))
+        self.assertEqual(service.status()['gate']['last']['blocked'], ['front'])
+
+    def test_disabled_gate_passes_through_when_armed(self):
+        service = self.service_with_scan([], age=5.0)
+        service.set_gate_settings({'enabled': False})
+        self.assertEqual(service.autonomous_gate((0.3, 0.0, 0.0)), (0.3, 0.0, 0.0))
+
+    def test_map_names_are_validated(self):
+        service = Ros1LidarService(maps_directory=tempfile.mkdtemp())
+        for name in ('../etc', 'a b', '', 'x' * 41):
+            with self.assertRaises(Ros1LidarError):
+                service.map_path(name)
+        self.assertEqual(service.map_path('office_1').name, 'office_1.yaml')
+
+    def test_ros1_environment_drops_ros2_and_unitree_variables(self):
+        service = Ros1LidarService(maps_directory=tempfile.mkdtemp())
+        with patch.dict('os.environ', {'AMENT_PREFIX_PATH': '/opt/ros/foxy', 'CYCLONEDDS_URI': 'x',
+                                       'RMW_IMPLEMENTATION': 'rmw_cyclonedds_cpp', 'PYTHONPATH': '/venv'}):
+            env = service._environment()
+        for key in ('AMENT_PREFIX_PATH', 'CYCLONEDDS_URI', 'RMW_IMPLEMENTATION', 'PYTHONPATH'):
+            self.assertNotIn(key, env)
+        self.assertEqual(env['ROS_MASTER_URI'], 'http://127.0.0.1:%d' % service.master_port)
+
+
+class StreamGateTests(unittest.TestCase):
+    def stream(self, gate, targets):
+        service = RobotControlService(network_interface='test')
+        service.autonomous_gate = gate
+        client = Mock()
+        client.SetVelocity.return_value = 0
+        event = threading.Event()
+        clock = [0.0]
+        event.wait = lambda delay: clock.__setitem__(0, clock[0] + delay)
+        values = iter(targets)
+        with patch.object(service, '_client_instance', return_value=client), \
+             patch.object(service, '_require_arm_ready'), \
+             patch.object(service, '_require_locomotion'), \
+             patch('backend.robot_control.time.monotonic', side_effect=lambda: clock[0]):
+            service.stream_velocity(lambda dt: next(values), stop_event=event)
+        return [call.args[:3] for call in client.SetVelocity.call_args_list]
+
+    def test_gate_zeroes_forward_command_and_final_stop_is_sent(self):
+        sent = self.stream(lambda desired: (0.0, desired[1], desired[2]), [(0.3, 0, 0.2)] * 5 + [None])
+        self.assertTrue(all(v[0] == 0.0 for v in sent))
+        self.assertGreater(sent[-2][2], 0)
+        self.assertEqual(sent[-1], (0.0, 0.0, 0.0))
+
+    def test_gate_cannot_increase_or_reverse_velocity(self):
+        for gate in (lambda d: (d[0] * 2, d[1], d[2]), lambda d: (-d[0], d[1], d[2])):
+            with self.assertRaises(RobotControlError):
+                self.stream(gate, [(0.2, 0, 0)] * 3 + [None])
+
+    def test_gate_exception_stops_stream_with_zero(self):
+        def broken(_):
+            raise RuntimeError('bridge gone')
+        service = RobotControlService(network_interface='test')
+        service.autonomous_gate = broken
+        client = Mock()
+        client.SetVelocity.return_value = 0
+        with patch.object(service, '_client_instance', return_value=client), \
+             patch.object(service, '_require_arm_ready'), \
+             patch.object(service, '_require_locomotion'):
+            with self.assertRaises(RobotControlError):
+                service.stream_velocity(lambda dt: (0.2, 0, 0), stop_event=threading.Event())
+        self.assertEqual(client.SetVelocity.call_args_list[-1].args[:3], (0.0, 0.0, 0.0))
+
+
+class NavigationTests(unittest.TestCase):
+    def test_cmd_vel_is_clamped_and_stale_is_zero(self):
+        fresh = {'cmd_vel': {'vx': 0.9, 'vy': 0.4, 'wz': -2.0, 'age_s': 0.1}}
+        self.assertEqual(command_from(fresh)[0], (0.3, 0.0, -0.6))
+        stale = {'cmd_vel': {'vx': 0.2, 'vy': 0.0, 'wz': 0.0, 'age_s': 0.8}}
+        self.assertEqual(command_from(stale)[0], ZERO)
+        self.assertEqual(command_from({'cmd_vel': {'vx': float('nan'), 'wz': 0, 'age_s': 0}})[0], ZERO)
+        self.assertEqual(command_from({})[0], ZERO)
+
+    def lidar(self, **status):
+        lidar = Mock()
+        base = {'mode': 'navigation', 'running': True, 'gate': {'fresh': True, 'enabled': True},
+                'pose': {'age_s': 0.1}}
+        base.update(status)
+        lidar.status.return_value = base
+        lidar.navigation_active.return_value = True
+        return lidar
+
+    def test_start_requires_navigation_fresh_scan_gate_and_pose(self):
+        controller = Mock(network_interface='test')
+        for status in ({'mode': 'mapping'}, {'gate': {'fresh': False, 'enabled': True}},
+                       {'gate': {'fresh': True, 'enabled': False}}, {'pose': None}):
+            with self.subTest(status=status):
+                service = RobotNavigationService(self.lidar(**status), controller)
+                with self.assertRaises(NavigationError):
+                    service.start(1.0, 0.0, 0.0)
+        controller.stream_velocity.assert_not_called()
+
+    def test_session_follows_cmd_vel_until_goal_succeeds(self):
+        lidar = self.lidar()
+        states = iter([{'state': 'ACTIVE', 'cmd_vel': {'vx': 0.2, 'vy': 0, 'wz': 0.1, 'age_s': 0.05}},
+                       {'state': 'ACTIVE', 'cmd_vel': {'vx': 0.2, 'vy': 0, 'wz': 0.1, 'age_s': 0.9}},
+                       {'state': 'SUCCEEDED'}])
+        lidar.navigation.side_effect = lambda: next(states, {'state': 'SUCCEEDED'})
+        controller = Mock(network_interface='test')
+        outputs = []
+
+        def stream(target, *, stop_event, recheck_locomotion):
+            self.assertTrue(recheck_locomotion)
+            while True:
+                value = target(0.05)
+                if value is None:
+                    return
+                outputs.append(value)
+        controller.stream_velocity.side_effect = stream
+        service = RobotNavigationService(lidar, controller)
+        service.start(1.0, 2.0, 0.0)
+        service._thread.join(2)
+        self.assertEqual(outputs, [(0.2, 0.0, 0.1), ZERO])
+        self.assertEqual(service.status()['state'], 'Goal reached')
+        lidar.cancel_goal.assert_not_called()
+
+    def test_expired_lease_stops_and_cancels_goal(self):
+        lidar = self.lidar()
+        lidar.navigation.return_value = {'state': 'ACTIVE', 'cmd_vel': {'vx': 0.2, 'vy': 0, 'wz': 0, 'age_s': 0}}
+        controller = Mock(network_interface='test')
+
+        def stream(target, *, stop_event, recheck_locomotion):
+            with service._lock:
+                service._lease_at -= 5.0
+            self.assertIsNone(target(0.05))
+        controller.stream_velocity.side_effect = stream
+        service = RobotNavigationService(lidar, controller)
+        token = service.start(1.0, 0.0, 0.0)['lease_token']
+        service._thread.join(2)
+        lidar.cancel_goal.assert_called_once()
+        with self.assertRaises(NavigationError):
+            service.heartbeat(token)
+
+    def test_failed_goal_send_cancels_and_does_not_stream(self):
+        lidar = self.lidar()
+        lidar.send_goal.side_effect = Ros1LidarError('No answer from the ROS1 bridge')
+        controller = Mock(network_interface='test')
+        service = RobotNavigationService(lidar, controller)
+        with self.assertRaises(Ros1LidarError):
+            service.start(1.0, 0.0, 0.0)
+        lidar.cancel_goal.assert_called_once()
+        controller.stream_velocity.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()

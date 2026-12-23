@@ -19,3 +19,6 @@ controllers/unitree_r1/deploy/robots/r1/log/
 xr_teleop/teleop/*_model_cache.pkl
 # teleimager ImageClient caches the server camera config here on every run
 xr_teleop/teleop/teleimager/cam_config_client.yaml
+
+# Lidar SLAM maps are site data saved on the robot
+data/maps/

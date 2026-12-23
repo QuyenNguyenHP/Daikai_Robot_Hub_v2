@@ -52,6 +52,10 @@ hand. Stale, uncertain or conflicting recognition clears the direction and
 requests a stop. **Stop gesture control** ends the session. Hand Control does
 not perform obstacle avoidance.
 
+The **Lidar & SLAM** page uses an RPLIDAR A2M12 on ROS1 Noetic: a lidar safety
+gate for autonomous movement, laser-only SLAM (hector_mapping) and goal
+navigation (amcl + move_base). See [LIDAR_ROS1.md](backend/LIDAR_ROS1.md).
+
 See the [ROS2 setup and topic reference](backend/ROS2.md) for camera and
 MediaPipe configuration, including Foxy on Jetson Orin Nano with JetPack 5 and
 Jazzy on the PC. The [Technology Stack](TECHNOLOGY_STACK.md) describes the

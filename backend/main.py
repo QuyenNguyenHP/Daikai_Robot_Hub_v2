@@ -71,6 +71,8 @@ from backend.robot_stereo_detection import (
 from backend.robot_auto_walk import RobotAutoWalkError, RobotAutoWalkService
 from backend.ros2_camera import Ros2CameraService, Ros2CameraError
 from backend.robot_gesture import RobotGestureService, GestureControlError
+from backend.ros1_lidar import Ros1LidarService, Ros1LidarError
+from backend.robot_navigation import RobotNavigationService, NavigationError
 
 
 @asynccontextmanager
@@ -97,11 +99,17 @@ async def lifespan(app: FastAPI):
         app.state.robot_stereo_detection,
         app.state.robot_control,
     )
+    app.state.ros1_lidar = Ros1LidarService()
+    # The lidar gate limits autonomous streams only (Auto Walk, Hand Control,
+    # Navigation); Console and Teleoperation commands do not use stream_velocity.
+    app.state.robot_control.autonomous_gate = app.state.ros1_lidar.autonomous_gate
+    app.state.robot_navigation = RobotNavigationService(app.state.ros1_lidar, app.state.robot_control)
     app.state.robot_battery.start()
     app.state.robot_imu.start()
     try:
         yield
     finally:
+        await run_in_threadpool(app.state.robot_navigation.shutdown)
         await run_in_threadpool(app.state.robot_gesture.shutdown)
         await run_in_threadpool(app.state.robot_auto_walk.shutdown)
         try:
@@ -121,6 +129,7 @@ async def lifespan(app: FastAPI):
         if worker is not None:
             await run_in_threadpool(worker.join, 5.0)
         await run_in_threadpool(app.state.ros2_camera.shutdown)
+        await run_in_threadpool(app.state.ros1_lidar.shutdown)
 
 
 app = FastAPI(
@@ -173,6 +182,11 @@ def robot_teleoperation(request: Request) -> RobotTeleoperationService:
 
 def gesture_running(request):
     service = getattr(request.app.state, 'robot_gesture', None)
+    return service is not None and service.status()['running']
+
+
+def navigation_running(request):
+    service = getattr(request.app.state, 'robot_navigation', None)
     return service is not None and service.status()['running']
 
 
@@ -412,8 +426,8 @@ def start_teleoperation(
     try:
         validate_xr_cameras(payload.cameras)
         with motion_start_lock(request):
-            if gesture_running(request) or robot_auto_walk(request).status()['running']:
-                raise TeleoperationStateError('Stop gesture control and autonomous walking before teleoperation.')
+            if gesture_running(request) or robot_auto_walk(request).status()['running'] or navigation_running(request):
+                raise TeleoperationStateError('Stop gesture control, navigation and autonomous walking before teleoperation.')
             mode = robot_control(request).mode()
             if mode.get("fsm_id") != 811:
                 raise TeleoperationStateError(
@@ -849,8 +863,8 @@ def ros2_gesture_feed(request: Request):
 def start_gesture_control(request: Request, payload: GestureStartRequest):
     try:
         with motion_start_lock(request), request.app.state.camera_start_lock:
-            if robot_auto_walk(request).status()['running'] or robot_teleoperation(request).status()['running']:
-                raise GestureControlError('Stop autonomous walking and teleoperation first.')
+            if robot_auto_walk(request).status()['running'] or robot_teleoperation(request).status()['running'] or navigation_running(request):
+                raise GestureControlError('Stop autonomous walking, navigation and teleoperation first.')
             control = robot_control(request).status()
             if control.get('busy') or control.get('polishing_active'):
                 raise GestureControlError('Another robot control command is running.')
@@ -883,7 +897,8 @@ def enable_hand_control(request: Request, payload: HandControlRequest):
     try:
         with motion_start_lock(request), request.app.state.camera_start_lock:
             state = request.app.state
-            if gesture_running(request) or state.robot_auto_walk.status()['running'] or state.robot_teleoperation.status()['running']:
+            if (gesture_running(request) or navigation_running(request) or state.robot_auto_walk.status()['running']
+                    or state.robot_teleoperation.status()['running']):
                 raise GestureControlError('Stop other movement sessions before enabling Hand Control.')
             control = state.robot_control.status()
             if control.get('busy') or control.get('polishing_active'):
@@ -971,6 +986,8 @@ def start_robot_auto_walk(request: Request, payload: AutoWalkRequest) -> _typing
                 raise RobotAutoWalkError('Stop gesture control before autonomous walking.')
             if robot_teleoperation(request).status()['running']:
                 raise RobotAutoWalkError('Stop teleoperation before autonomous walking.')
+            if navigation_running(request):
+                raise RobotAutoWalkError('Stop lidar navigation before autonomous walking.')
             return robot_auto_walk(request).start(**payload.dict())
     except RobotAutoWalkError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
@@ -1096,6 +1113,8 @@ async def development_control(command: DevelopmentCommand, request: Request):
             with motion_start_lock(request):
                 if gesture_running(request):
                     raise RuntimeError('Stop gesture control before using Development controls.')
+                if navigation_running(request):
+                    raise RuntimeError('Stop lidar navigation before using Development controls.')
                 if command.action == "r1_control":
                     if state.robot_auto_walk.status().get("running"):
                         raise RuntimeError("Stop autonomous walking before switching controller.")
@@ -1107,6 +1126,181 @@ async def development_control(command: DevelopmentCommand, request: Request):
         return await run_in_threadpool(execute)
     except Exception as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+# --- ROS1 lidar, SLAM and navigation ------------------------------------------
+
+def ros1_lidar(request: Request) -> Ros1LidarService:
+    return request.app.state.ros1_lidar
+
+
+def lidar_payload(state, include_points=False):
+    return dict(state.ros1_lidar.status(include_points=include_points),
+                motion=state.robot_navigation.status())
+
+
+class LidarModeRequest(BaseModel):
+    mode: Literal['off', 'mapping', 'navigation']
+    map_name: _typing38.Optional[str] = Field(default=None, max_length=40)
+    initial_x: float = Field(default=0.0, ge=-500, le=500)
+    initial_y: float = Field(default=0.0, ge=-500, le=500)
+    initial_yaw: float = Field(default=0.0, ge=-7, le=7)
+
+
+class LidarMapSaveRequest(BaseModel):
+    name: str = Field(min_length=1, max_length=40)
+
+
+class LidarGateRequest(BaseModel):
+    enabled: _typing38.Optional[bool] = None
+    front_stop_m: _typing38.Optional[float] = None
+    rear_stop_m: _typing38.Optional[float] = None
+    side_stop_m: _typing38.Optional[float] = None
+    margin_m: _typing38.Optional[float] = None
+    footprint_front_m: _typing38.Optional[float] = None
+    footprint_rear_m: _typing38.Optional[float] = None
+    footprint_half_width_m: _typing38.Optional[float] = None
+    min_points: _typing38.Optional[int] = None
+    max_age_s: _typing38.Optional[float] = None
+
+
+class PoseRequest(BaseModel):
+    x: float = Field(ge=-500, le=500)
+    y: float = Field(ge=-500, le=500)
+    yaw: float = Field(ge=-7, le=7)
+
+
+class NavigationGoalRequest(PoseRequest):
+    max_linear: float = Field(default=0.25, gt=0, le=0.3)
+    max_turn: float = Field(default=0.5, gt=0, le=0.6)
+
+
+class NavigationHeartbeatRequest(BaseModel):
+    lease_token: str = Field(min_length=16, max_length=100)
+
+
+def autonomous_motion_running(request):
+    state = request.app.state
+    return (navigation_running(request) or gesture_running(request)
+            or state.robot_auto_walk.status()['running'])
+
+
+@app.get('/api/robot/lidar/status')
+def get_lidar_status(request: Request):
+    return lidar_payload(request.app.state)
+
+
+@app.websocket('/api/robot/lidar/ws')
+async def lidar_websocket(websocket: WebSocket):
+    await websocket.accept()
+    state = websocket.app.state
+    try:
+        while True:
+            payload = await run_in_threadpool(lidar_payload, state, True)
+            await websocket.send_json(payload)
+            await asyncio.sleep(0.2)
+    except (WebSocketDisconnect, RuntimeError):
+        return
+
+
+@app.post('/api/robot/lidar/start')
+def start_lidar(request: Request):
+    try:
+        ros1_lidar(request).start()
+        return lidar_payload(request.app.state)
+    except Ros1LidarError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post('/api/robot/lidar/stop')
+def stop_lidar(request: Request):
+    # Stopping disarms the gate, so autonomous motion must end first.
+    if autonomous_motion_running(request):
+        raise HTTPException(status_code=409, detail='Stop navigation, Auto Walk and Hand Control before stopping the lidar.')
+    ros1_lidar(request).stop()
+    return lidar_payload(request.app.state)
+
+
+@app.post('/api/robot/lidar/mode')
+def set_lidar_mode(request: Request, payload: LidarModeRequest):
+    if navigation_running(request):
+        raise HTTPException(status_code=409, detail='Stop the navigation session before changing mode.')
+    try:
+        ros1_lidar(request).set_mode(payload.mode, payload.map_name,
+                                     (payload.initial_x, payload.initial_y, payload.initial_yaw))
+        return lidar_payload(request.app.state)
+    except Ros1LidarError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post('/api/robot/lidar/maps/save')
+def save_lidar_map(request: Request, payload: LidarMapSaveRequest):
+    try:
+        return ros1_lidar(request).save_map(payload.name)
+    except Ros1LidarError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get('/api/robot/lidar/map.png')
+def lidar_map_png(request: Request):
+    from fastapi.responses import FileResponse
+    path = ros1_lidar(request).map_png()
+    if path is None:
+        raise HTTPException(status_code=404, detail='No map yet.')
+    return FileResponse(str(path), media_type='image/png', headers={'Cache-Control': 'no-store'})
+
+
+@app.post('/api/robot/lidar/gate')
+def set_lidar_gate(request: Request, payload: LidarGateRequest):
+    values = {key: value for key, value in payload.dict().items() if value is not None}
+    try:
+        return {'settings': ros1_lidar(request).set_gate_settings(values)}
+    except Ros1LidarError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+
+@app.post('/api/robot/lidar/initial-pose')
+def set_lidar_initial_pose(request: Request, payload: PoseRequest):
+    if navigation_running(request):
+        raise HTTPException(status_code=409, detail='Stop the navigation session before setting the pose.')
+    try:
+        ros1_lidar(request).set_initial_pose(payload.x, payload.y, payload.yaw)
+        return lidar_payload(request.app.state)
+    except Ros1LidarError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post('/api/robot/navigation/start')
+def start_navigation(request: Request, payload: NavigationGoalRequest):
+    try:
+        with motion_start_lock(request):
+            state = request.app.state
+            if gesture_running(request) or state.robot_auto_walk.status()['running'] or state.robot_teleoperation.status()['running']:
+                raise NavigationError('Stop Hand Control, Auto Walk and teleoperation before navigation.')
+            control = state.robot_control.status()
+            if control.get('busy') or control.get('polishing_active'):
+                raise NavigationError('Another robot control command is running.')
+            switcher = getattr(state.robot_development, 'switcher', None)
+            if switcher is not None and (switcher.process is not None or switcher.return_pending):
+                raise NavigationError('Return Development control to firmware first.')
+            # Live FSM, limits and the lidar gate are checked again in stream_velocity.
+            return state.robot_navigation.start(payload.x, payload.y, payload.yaw,
+                                                max_linear=payload.max_linear, max_turn=payload.max_turn)
+    except (NavigationError, Ros1LidarError) as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post('/api/robot/navigation/heartbeat')
+def navigation_heartbeat(request: Request, payload: NavigationHeartbeatRequest):
+    try:
+        return request.app.state.robot_navigation.heartbeat(payload.lease_token)
+    except NavigationError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post('/api/robot/navigation/stop')
+async def stop_navigation(request: Request):
+    return request.app.state.robot_navigation.stop()
 
 
 # Optional single-port deployment for the built React UI. Register after APIs.

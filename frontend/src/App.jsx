@@ -9,6 +9,7 @@ import { getHealth } from './services/api'
 
 const DevelopmentPage = lazy(() => import('./pages/DevelopmentPage'))
 const MonitorPage = lazy(() => import('./pages/MonitorPage'))
+const LidarPage = lazy(() => import('./pages/LidarPage'))
 
 export default function App() {
   const [page, setPage] = useState('monitor')
@@ -45,6 +46,7 @@ export default function App() {
         {page === 'console' && <FirstPage />}
         {page === 'teleoperation' && <TeleoperationPage />}
         {page === 'object-distance' && <ObjectDistancePage />}
+        {page === 'lidar' && <Suspense fallback={<p>Loading lidar…</p>}><LidarPage /></Suspense>}
         {page === 'development' && <Suspense fallback={<p>Loading development…</p>}><DevelopmentPage /></Suspense>}
         {page === 'services' && <SystemServicesPage />}
       </main>

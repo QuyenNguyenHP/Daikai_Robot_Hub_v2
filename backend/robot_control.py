@@ -73,6 +73,9 @@ class RobotControlService:
         ).strip()
         self._lock = threading.Lock()
         self._command_gate = threading.Lock()
+        # Optional velocity filter for autonomous streams only (the lidar gate).
+        # Manual Console/Teleoperation commands do not pass through it.
+        self.autonomous_gate = None
         self._mode_poll_lock = threading.Lock()
         self._mode_query_active = threading.Event()
         self._mode_confirmed_at = None
@@ -797,6 +800,13 @@ class RobotControlService:
                 if (len(desired) != 3 or not all(math.isfinite(v) for v in desired)
                         or any(abs(v) > limit for v, limit in zip(desired, (LINEAR_SPEED, LATERAL_SPEED, TURN_SPEED)))):
                     raise RobotControlError("Streaming velocity exceeds configured robot limits.")
+                gate = self.autonomous_gate
+                if gate is not None:
+                    # The gate only reduces velocity; an exception stops the stream.
+                    gated = tuple(float(v) for v in gate(tuple(desired)))
+                    if len(gated) != 3 or any(abs(g) > abs(d) + 1e-9 or g * d < 0 for g, d in zip(gated, desired)):
+                        raise RobotControlError("Lidar gate returned an invalid velocity.")
+                    desired = gated
                 velocity = []
                 for old, new, acceleration in zip(previous, desired, (0.6, 0.6, 1.5)):
                     # Stops and speed reductions take effect immediately. Only

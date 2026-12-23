@@ -256,3 +256,23 @@ export const manualArmCommand = (action, joints = {}, speed_deg_s) => rosPost('/
 export const gripperCommand = (action, opening_percent, side = 'right') => rosPost('/api/robot/gripper', { action, opening_percent, side })
 
 export const getGripperCameraUrl = () => `${API_URL}/api/robot/gripper/camera`
+
+// ROS1 lidar, SLAM and navigation
+const jsonPost = (path, body, timeoutMs = 20000) => request(path, {
+  method: 'POST', timeoutMs,
+  ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+})
+export const getLidarWebSocketUrl = () => webSocketUrl('/api/robot/lidar/ws')
+export const getLidarMapUrl = (version = 0) => `${API_URL}/api/robot/lidar/map.png?v=${version}`
+export const startLidar = () => jsonPost('/api/robot/lidar/start', undefined, 30000)
+export const stopLidar = () => jsonPost('/api/robot/lidar/stop', undefined, 30000)
+export const setLidarMode = (mode, mapName = null, initial = {}) => jsonPost('/api/robot/lidar/mode', {
+  mode, map_name: mapName, initial_x: initial.x || 0, initial_y: initial.y || 0, initial_yaw: initial.yaw || 0,
+}, 40000)
+export const saveLidarMap = (name) => jsonPost('/api/robot/lidar/maps/save', { name })
+export const setLidarGate = (settings) => jsonPost('/api/robot/lidar/gate', settings)
+export const setLidarInitialPose = (pose) => jsonPost('/api/robot/lidar/initial-pose', pose)
+export const startNavigation = (goal) => jsonPost('/api/robot/navigation/start', goal)
+export const navigationHeartbeat = (token) => jsonPost('/api/robot/navigation/heartbeat', { lease_token: token }, 3000)
+export const stopNavigation = () => jsonPost('/api/robot/navigation/stop', undefined, 8000)
+export const leaveNavigation = () => fetch(`${API_URL}/api/robot/navigation/stop`, { method: 'POST', keepalive: true })

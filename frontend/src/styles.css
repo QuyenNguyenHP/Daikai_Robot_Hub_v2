@@ -851,3 +851,31 @@ main.monitor-main { max-width: 1800px; padding: 24px clamp(16px, 2vw, 36px) 32px
 .gripper-camera-view img.gripper-camera-portrait { width: 100cqh; height: 100cqw; }
 .gripper-camera-view p { padding: 12px; text-align: center; color: var(--muted); font-size: 13px; }
 @media (max-width: 700px) { .gripper-workspace { grid-template-columns: 1fr; gap: 12px; } }
+
+/* Lidar & SLAM page */
+.lidar-page { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(320px, 1fr); gap: 20px; padding: 24px clamp(16px, 3vw, 48px); align-items: start; }
+.lidar-view-panel { padding: 22px; position: sticky; top: 96px; }
+.lidar-canvas { width: 100%; aspect-ratio: 1 / 1; max-height: calc(100vh - 260px); border-radius: 10px; border: 1px solid var(--panel-border); background: #050b14; display: block; touch-action: none; }
+.lidar-canvas.picking { cursor: crosshair; outline: 2px solid var(--warn); }
+.lidar-side { display: grid; gap: 16px; min-width: 0; }
+.lidar-panel { padding: 20px; }
+.lidar-panel .panel-heading { margin-bottom: 12px; }
+.lidar-facts { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; font-size: 13px; }
+.lidar-facts dt { color: var(--muted); }
+.lidar-facts dd { margin: 0; font-family: var(--mono); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lidar-row { display: flex; gap: 10px; margin: 10px 0; }
+.lidar-input { flex: 1; min-width: 0; background: var(--bg); color: var(--txt); border: 1px solid var(--panel-border); border-radius: 8px; padding: 9px; font: inherit; font-size: 13px; }
+.lidar-directions { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; }
+.lidar-direction { display: grid; gap: 3px; padding: 10px; border-radius: 10px; border: 1px solid var(--panel-border); text-align: center; font-size: 12px; color: var(--muted); }
+.lidar-direction strong { font-family: var(--mono); font-size: 12px; }
+.lidar-direction small { font-family: var(--mono); }
+.lidar-direction.clear strong { color: var(--ok); }
+.lidar-direction.blocked { border-color: rgba(255, 93, 108, .6); background: rgba(255, 93, 108, .1); }
+.lidar-direction.blocked strong { color: var(--danger); }
+.lidar-direction.stale strong { color: var(--warn); }
+.lidar-settings summary { cursor: pointer; color: var(--muted); font-size: 13px; margin: 10px 0; }
+.button.secondary.active { border-color: var(--warn); color: var(--warn); }
+@media (max-width: 1000px) {
+  .lidar-page { grid-template-columns: 1fr; }
+  .lidar-view-panel { position: static; }
+}
