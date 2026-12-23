@@ -272,6 +272,7 @@ export const setLidarMode = (mode, mapName = null, initial = {}) => jsonPost('/a
 export const saveLidarMap = (name) => jsonPost('/api/robot/lidar/maps/save', { name })
 export const setLidarGate = (settings) => jsonPost('/api/robot/lidar/gate', settings)
 export const setLidarInitialPose = (pose) => jsonPost('/api/robot/lidar/initial-pose', pose)
+export const autoLocalizeLidar = () => jsonPost('/api/robot/lidar/auto-localize', undefined, 45000)
 export const startNavigation = (goal) => jsonPost('/api/robot/navigation/start', goal)
 export const navigationHeartbeat = (token) => jsonPost('/api/robot/navigation/heartbeat', { lease_token: token }, 3000)
 export const stopNavigation = () => jsonPost('/api/robot/navigation/stop', undefined, 8000)

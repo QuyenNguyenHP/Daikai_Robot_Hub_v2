@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   getLidarWebSocketUrl, getLidarMapUrl, getRobotModeWebSocketUrl,
-  startLidar, stopLidar, setLidarMode, saveLidarMap, setLidarGate, setLidarInitialPose,
+  startLidar, stopLidar, setLidarMode, saveLidarMap, setLidarGate, setLidarInitialPose, autoLocalizeLidar,
   startNavigation, navigationHeartbeat, stopNavigation, leaveNavigation,
 } from '../services/api'
 
@@ -176,6 +176,7 @@ export function LidarPage() {
   const [pendingGoal, setPendingGoal] = useState(null)
   const [gateDraft, setGateDraft] = useState(null)
   const [speeds, setSpeeds] = useState({ max_linear: 0.25, max_turn: 0.5 })
+  const [localization, setLocalization] = useState(null)
   const token = useRef(null)
   const statusAt = useRef(0)
   const mounted = useRef(false)
@@ -318,7 +319,7 @@ export function LidarPage() {
         <p className="mode-detail">
           {mode === 'off' && 'Robot frame: forward is up. Red points are the newest scan; coloured boxes are the safety corridors. Check the mounting: an object placed in front of the robot must appear above the blue footprint.'}
           {mode === 'mapping' && 'Walk the robot slowly (Console or remote) around the area. Avoid fast turns; scan matching has no wheel odometry. Save the map when the walls look complete.'}
-          {mode === 'navigation' && 'Blue arrow: robot pose. Green: planned path. Wait until Nav2 has started (pose shown). Use "Set initial pose" if the scan does not line up with the map, then pick a goal.'}
+          {mode === 'navigation' && 'Blue arrow: robot pose. Green: planned path. Wait until Nav2 has started (pose shown). If the red scan does not line up with the walls, press "Auto localize" (or "Set initial pose" by hand), then pick a goal.'}
         </p>
       </section>
 
@@ -404,10 +405,16 @@ export function LidarPage() {
             <span className={`status-pill ${motion?.running ? 'live' : ''}`}><i />{motion?.running ? 'Driving' : nav?.state || 'Idle'}</span>
           </div>
           <div className="ros2-controls">
+            <button className="button primary" disabled={locked || mode !== 'navigation' || motion?.running || !scanFresh} onClick={async () => {
+              setLocalization(null)
+              const next = await run('localize', autoLocalizeLidar)
+              if (next?.localization) setLocalization(next.localization)
+            }}>{busy === 'localize' ? 'Localizing…' : 'Auto localize'}</button>
             <button className={`button secondary ${tool === 'pose' ? 'active' : ''}`} disabled={mode !== 'navigation' || motion?.running} onClick={() => setTool(tool === 'pose' ? null : 'pose')}>Set initial pose</button>
             <button className={`button secondary ${tool === 'goal' ? 'active' : ''}`} disabled={mode !== 'navigation' || motion?.running} onClick={() => setTool(tool === 'goal' ? null : 'goal')}>Pick goal</button>
           </div>
           {tool && <p className="mode-detail">Click on the map; drag to set the heading.</p>}
+          {localization && <p className="mode-detail">Localized at x {localization.x.toFixed(2)} m, y {localization.y.toFixed(2)} m, heading {(localization.yaw * 180 / Math.PI).toFixed(0)}° · {Math.round(localization.inliers * 100)}% of scan points on walls (mean {(localization.mean_m * 100).toFixed(1)} cm). Check that the red scan lines up with the walls.</p>}
           <div className="ros2-gesture-settings">
             <label>Max speed (m/s)<input type="number" min="0.05" max="0.3" step="0.05" value={speeds.max_linear} disabled={motion?.running} onChange={(e) => setSpeeds({ ...speeds, max_linear: Number(e.target.value) })} /></label>
             <label>Max turn (rad/s)<input type="number" min="0.1" max="0.6" step="0.05" value={speeds.max_turn} disabled={motion?.running} onChange={(e) => setSpeeds({ ...speeds, max_turn: Number(e.target.value) })} /></label>

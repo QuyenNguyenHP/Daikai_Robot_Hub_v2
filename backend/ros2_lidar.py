@@ -65,6 +65,7 @@ class Ros2LidarService:
         # The gate runs inside the 20 Hz command loop: it only takes this short
         # lock, never the lifecycle lock held while processes start or stop.
         self._gate_lock = threading.Lock()
+        self._localize_lock = threading.Lock()
         self._launcher = ThreadPoolExecutor(max_workers=1, thread_name_prefix='lidar-launcher')
         self._processes = {}
         self._logs = deque(maxlen=200)
@@ -375,6 +376,46 @@ class Ros2LidarService:
             if self._mode != 'navigation':
                 raise Ros2LidarError('Start navigation on a saved map first.')
         return self._request('initial_pose', x=float(x), y=float(y), yaw=float(yaw))
+
+    def auto_localize(self, timeout=30.0):
+        """Match the newest scan to the active map and set amcl's initial pose.
+
+        The search runs in a separate short-lived process (backend.scan_matching)
+        so its CPU work stays out of the Unitree backend process. The pose is
+        set only when the match is good and unambiguous.
+        """
+        if not self._localize_lock.acquire(blocking=False):
+            raise Ros2LidarError('Auto localize is already running.')
+        try:
+            with self._lock:
+                if self._mode != 'navigation' or not self._map_name:
+                    raise Ros2LidarError('Start navigation on a saved map first.')
+                map_yaml = self.map_path(self._map_name)
+                directory = self._path('')
+            scan, age = self.scan()
+            if scan is None or age is None or not 0 <= age <= 0.5:
+                raise Ros2LidarError('Lidar scan is not fresh.')
+            frozen = directory / 'localize_scan.json'
+            frozen.write_text(json.dumps({'points': scan.get('points') or []}))
+            env = {key: value for key, value in os.environ.items()
+                   if key not in ('PYTHONPATH', 'PYTHONHOME', 'VIRTUAL_ENV')}
+            env.update(PYTHONNOUSERSITE='1', OMP_NUM_THREADS='2', OPENBLAS_NUM_THREADS='2')
+            try:
+                process = subprocess.run(
+                    [self.python, '-m', 'backend.scan_matching', str(map_yaml), str(frozen)],
+                    cwd=str(REPOSITORY), env=env, capture_output=True, text=True, timeout=timeout)
+            except subprocess.TimeoutExpired as exc:
+                raise Ros2LidarError('Auto localize took too long; set the pose by hand.') from exc
+            try:
+                result = json.loads(process.stdout.strip().splitlines()[-1])
+            except (IndexError, ValueError) as exc:
+                raise Ros2LidarError('Auto localize failed: %s' % (process.stderr.strip()[-300:] or 'no output')) from exc
+            if not result.get('ok'):
+                raise Ros2LidarError(result.get('reason') or 'Auto localize found no reliable pose.')
+            self.set_initial_pose(result['x'], result['y'], result['yaw'])
+            return result
+        finally:
+            self._localize_lock.release()
 
     def navigation_active(self):
         """Lock-free check for the 20 Hz navigation loop."""

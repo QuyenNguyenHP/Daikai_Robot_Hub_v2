@@ -1270,6 +1270,18 @@ def set_lidar_initial_pose(request: Request, payload: PoseRequest):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+@app.post('/api/robot/lidar/auto-localize')
+def auto_localize_lidar(request: Request):
+    # Localization only: sets amcl's initial pose, never moves the robot.
+    if navigation_running(request):
+        raise HTTPException(status_code=409, detail='Stop the navigation session before localizing.')
+    try:
+        result = ros2_lidar(request).auto_localize()
+    except Ros2LidarError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return dict(lidar_payload(request.app.state), localization=result)
+
+
 @app.post('/api/robot/navigation/start')
 def start_navigation(request: Request, payload: NavigationGoalRequest):
     try:
