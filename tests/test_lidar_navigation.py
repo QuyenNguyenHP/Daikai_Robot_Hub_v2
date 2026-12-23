@@ -1,4 +1,4 @@
-"""Lidar gate, navigation session and ROS1 service checks. No ROS, no robot motion."""
+"""Lidar gate, navigation session and ROS2 lidar service checks. No ROS, no robot motion."""
 import json
 import tempfile
 import threading
@@ -10,7 +10,7 @@ from unittest.mock import Mock, patch
 from backend import lidar_gate
 from backend.robot_control import RobotControlService, RobotControlError
 from backend.robot_navigation import RobotNavigationService, NavigationError, command_from, ZERO
-from backend.ros1_lidar import Ros1LidarService, Ros1LidarError
+from backend.ros2_lidar import Ros2LidarService, Ros2LidarError
 
 SETTINGS = dict(lidar_gate.DEFAULT_SETTINGS)
 
@@ -63,7 +63,7 @@ class GateTests(unittest.TestCase):
 
 class ServiceGateTests(unittest.TestCase):
     def service_with_scan(self, points, age=0.0, running=True):
-        service = Ros1LidarService(maps_directory=tempfile.mkdtemp())
+        service = Ros2LidarService(maps_directory=tempfile.mkdtemp())
         service._directory = tempfile.TemporaryDirectory()
         self.addCleanup(service._directory.cleanup)
         (Path(service._directory.name) / 'scan.json').write_text(json.dumps(
@@ -73,7 +73,7 @@ class ServiceGateTests(unittest.TestCase):
         return service
 
     def test_disarmed_gate_passes_through(self):
-        service = Ros1LidarService(maps_directory=tempfile.mkdtemp())
+        service = Ros2LidarService(maps_directory=tempfile.mkdtemp())
         self.assertEqual(service.autonomous_gate((0.3, 0.0, 0.0)), (0.3, 0.0, 0.0))
 
     def test_armed_gate_stops_on_stale_scan_or_dead_driver(self):
@@ -93,20 +93,37 @@ class ServiceGateTests(unittest.TestCase):
         self.assertEqual(service.autonomous_gate((0.3, 0.0, 0.0)), (0.3, 0.0, 0.0))
 
     def test_map_names_are_validated(self):
-        service = Ros1LidarService(maps_directory=tempfile.mkdtemp())
+        service = Ros2LidarService(maps_directory=tempfile.mkdtemp())
         for name in ('../etc', 'a b', '', 'x' * 41):
-            with self.assertRaises(Ros1LidarError):
+            with self.assertRaises(Ros2LidarError):
                 service.map_path(name)
         self.assertEqual(service.map_path('office_1').name, 'office_1.yaml')
 
-    def test_ros1_environment_drops_ros2_and_unitree_variables(self):
-        service = Ros1LidarService(maps_directory=tempfile.mkdtemp())
-        with patch.dict('os.environ', {'AMENT_PREFIX_PATH': '/opt/ros/foxy', 'CYCLONEDDS_URI': 'x',
-                                       'RMW_IMPLEMENTATION': 'rmw_cyclonedds_cpp', 'PYTHONPATH': '/venv'}):
+    def test_launch_commands_use_ros2_launch_files_and_explicit_floats(self):
+        service = Ros2LidarService(maps_directory=tempfile.mkdtemp())
+        command = service._ros2_launch('navigation.launch.py', map='/m.yaml', initial_x=repr(float(1)))
+        self.assertIn('launch', command)
+        self.assertTrue(command[command.index('launch') + 1].endswith('backend/ros2_lidar/navigation.launch.py'))
+        self.assertIn('initial_x:=1.0', command)
+        for name in ('lidar.launch.py', 'mapping.launch.py', 'navigation.launch.py',
+                     'config/nav2.yaml', 'config/slam_toolbox.yaml', 'config/navigate_no_spin.xml'):
+            self.assertTrue((Path('backend/ros2_lidar') / name).is_file(), name)
+
+    def test_lidar_environment_adds_workspace_overlay(self):
+        service = Ros2LidarService(maps_directory=tempfile.mkdtemp())
+        with patch('backend.ros2_lidar.ros_environment', return_value={'ROS_DOMAIN_ID': '42'}) as build:
             env = service._environment()
-        for key in ('AMENT_PREFIX_PATH', 'CYCLONEDDS_URI', 'RMW_IMPLEMENTATION', 'PYTHONPATH'):
-            self.assertNotIn(key, env)
-        self.assertEqual(env['ROS_MASTER_URI'], 'http://127.0.0.1:%d' % service.master_port)
+        build.assert_called_once_with(overlays=(service.workspace,))
+        self.assertEqual(env['ROS_DOMAIN_ID'], '42')
+
+    def test_self_filter_box_defaults_to_footprint_plus_margin(self):
+        service = Ros2LidarService(maps_directory=tempfile.mkdtemp())
+        with patch.dict('os.environ', {'R1_LIDAR_SELF_BOX': ''}):
+            self.assertEqual(service.self_filter_box(), (0.23, 0.23, 0.33))
+        with patch.dict('os.environ', {'R1_LIDAR_SELF_BOX': '0.4,0.2,0.45'}):
+            self.assertEqual(service.self_filter_box(), (0.4, 0.2, 0.45))
+        with patch.dict('os.environ', {'R1_LIDAR_SELF_BOX': 'bad'}):
+            self.assertEqual(len(service.self_filter_box()), 3)
 
 
 class StreamGateTests(unittest.TestCase):
@@ -223,10 +240,10 @@ class NavigationTests(unittest.TestCase):
 
     def test_failed_goal_send_cancels_and_does_not_stream(self):
         lidar = self.lidar()
-        lidar.send_goal.side_effect = Ros1LidarError('No answer from the ROS1 bridge')
+        lidar.send_goal.side_effect = Ros2LidarError('No answer from the lidar bridge')
         controller = Mock(network_interface='test')
         service = RobotNavigationService(lidar, controller)
-        with self.assertRaises(Ros1LidarError):
+        with self.assertRaises(Ros2LidarError):
             service.start(1.0, 0.0, 0.0)
         lidar.cancel_goal.assert_called_once()
         controller.stream_velocity.assert_not_called()

@@ -311,14 +311,14 @@ export function LidarPage() {
     <div className="lidar-page">
       <section className="panel lidar-view-panel">
         <div className="panel-heading">
-          <div><p className="eyebrow">RPLIDAR A2M12 · ROS1 NOETIC</p><h2>{mode === 'off' ? 'Live scan (robot frame)' : mode === 'mapping' ? 'SLAM mapping' : `Navigation · ${status?.map_name || ''}`}</h2></div>
+          <div><p className="eyebrow">RPLIDAR A2M12 · ROS2</p><h2>{mode === 'off' ? 'Live scan (robot frame)' : mode === 'mapping' ? 'SLAM mapping' : `Navigation · ${status?.map_name || ''}`}</h2></div>
           <span className={`status-pill ${scanFresh ? 'live' : ''}`}><i />{!online ? 'Offline' : scanFresh ? `Scan ${status?.scan?.hz || ''} Hz` : running ? 'Waiting for scan' : 'Stopped'}</span>
         </div>
         <LidarCanvas status={status} mapImage={mapImage} tool={tool} pendingGoal={pendingGoal} onPick={pick} />
         <p className="mode-detail">
           {mode === 'off' && 'Robot frame: forward is up. Red points are the newest scan; coloured boxes are the safety corridors. Check the mounting: an object placed in front of the robot must appear above the blue footprint.'}
           {mode === 'mapping' && 'Walk the robot slowly (Console or remote) around the area. Avoid fast turns; scan matching has no wheel odometry. Save the map when the walls look complete.'}
-          {mode === 'navigation' && 'Blue arrow: robot pose. Green: planned path. Use "Set initial pose" if the scan does not line up with the map, then pick a goal.'}
+          {mode === 'navigation' && 'Blue arrow: robot pose. Green: planned path. Wait until Nav2 has started (pose shown). Use "Set initial pose" if the scan does not line up with the map, then pick a goal.'}
         </p>
       </section>
 
@@ -328,11 +328,11 @@ export function LidarPage() {
           <dl className="lidar-facts">
             <dt>Serial</dt><dd title={status?.serial_port}>{status?.serial_present ? 'Connected' : 'Not found'}</dd>
             <dt>Scan age</dt><dd>{status?.scan?.age_s != null ? `${Math.round(status.scan.age_s * 1000)} ms` : '—'}</dd>
-            <dt>Points</dt><dd>{status?.scan?.raw_points ?? '—'}</dd>
+            <dt>Points</dt><dd>{status?.scan?.raw_points ?? '—'}{status?.scan?.self_points ? ` (${status.scan.self_points} on robot, removed)` : ''}</dd>
             <dt>Mount</dt><dd>z {status?.mount?.z} m · yaw {status?.mount?.yaw} rad</dd>
           </dl>
           <div className="ros2-controls">
-            {running || status?.processes?.master
+            {running || status?.processes?.driver || status?.processes?.worker
               ? <button className="button secondary" disabled={locked || motion?.running} onClick={() => run('stop', stopLidar)}>Stop lidar</button>
               : <button className="button primary" disabled={locked || !status?.configured} onClick={() => run('start', startLidar)}>Start lidar</button>}
           </div>
@@ -425,7 +425,7 @@ export function LidarPage() {
         </section>
 
         {(error || status?.error) && <p role="alert" className="error-message">{error || status?.error}</p>}
-        <details className="ros2-topics"><summary>ROS1 log</summary>
+        <details className="ros2-topics"><summary>Lidar ROS2 log</summary>
           {status?.output?.length > 0 ? <pre>{status.output.join('\n')}</pre> : <p className="mode-detail">No output yet.</p>}
         </details>
       </div>

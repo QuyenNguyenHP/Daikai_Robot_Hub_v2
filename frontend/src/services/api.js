@@ -257,7 +257,7 @@ export const gripperCommand = (action, opening_percent, side = 'right') => rosPo
 
 export const getGripperCameraUrl = () => `${API_URL}/api/robot/gripper/camera`
 
-// ROS1 lidar, SLAM and navigation
+// ROS2 lidar, SLAM (slam_toolbox) and navigation (Nav2)
 const jsonPost = (path, body, timeoutMs = 20000) => request(path, {
   method: 'POST', timeoutMs,
   ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),

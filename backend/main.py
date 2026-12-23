@@ -71,7 +71,7 @@ from backend.robot_stereo_detection import (
 from backend.robot_auto_walk import RobotAutoWalkError, RobotAutoWalkService
 from backend.ros2_camera import Ros2CameraService, Ros2CameraError
 from backend.robot_gesture import RobotGestureService, GestureControlError
-from backend.ros1_lidar import Ros1LidarService, Ros1LidarError
+from backend.ros2_lidar import Ros2LidarService, Ros2LidarError
 from backend.robot_navigation import RobotNavigationService, NavigationError
 
 
@@ -99,11 +99,11 @@ async def lifespan(app: FastAPI):
         app.state.robot_stereo_detection,
         app.state.robot_control,
     )
-    app.state.ros1_lidar = Ros1LidarService()
+    app.state.ros2_lidar = Ros2LidarService()
     # The lidar gate limits autonomous streams only (Auto Walk, Hand Control,
     # Navigation); Console and Teleoperation commands do not use stream_velocity.
-    app.state.robot_control.autonomous_gate = app.state.ros1_lidar.autonomous_gate
-    app.state.robot_navigation = RobotNavigationService(app.state.ros1_lidar, app.state.robot_control)
+    app.state.robot_control.autonomous_gate = app.state.ros2_lidar.autonomous_gate
+    app.state.robot_navigation = RobotNavigationService(app.state.ros2_lidar, app.state.robot_control)
     app.state.robot_battery.start()
     app.state.robot_imu.start()
     try:
@@ -129,7 +129,7 @@ async def lifespan(app: FastAPI):
         if worker is not None:
             await run_in_threadpool(worker.join, 5.0)
         await run_in_threadpool(app.state.ros2_camera.shutdown)
-        await run_in_threadpool(app.state.ros1_lidar.shutdown)
+        await run_in_threadpool(app.state.ros2_lidar.shutdown)
 
 
 app = FastAPI(
@@ -1128,14 +1128,14 @@ async def development_control(command: DevelopmentCommand, request: Request):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-# --- ROS1 lidar, SLAM and navigation ------------------------------------------
+# --- ROS2 lidar, SLAM and navigation ------------------------------------------
 
-def ros1_lidar(request: Request) -> Ros1LidarService:
-    return request.app.state.ros1_lidar
+def ros2_lidar(request: Request) -> Ros2LidarService:
+    return request.app.state.ros2_lidar
 
 
 def lidar_payload(state, include_points=False):
-    return dict(state.ros1_lidar.status(include_points=include_points),
+    return dict(state.ros2_lidar.status(include_points=include_points),
                 motion=state.robot_navigation.status())
 
 
@@ -1206,9 +1206,9 @@ async def lidar_websocket(websocket: WebSocket):
 @app.post('/api/robot/lidar/start')
 def start_lidar(request: Request):
     try:
-        ros1_lidar(request).start()
+        ros2_lidar(request).start()
         return lidar_payload(request.app.state)
-    except Ros1LidarError as exc:
+    except Ros2LidarError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
@@ -1217,7 +1217,7 @@ def stop_lidar(request: Request):
     # Stopping disarms the gate, so autonomous motion must end first.
     if autonomous_motion_running(request):
         raise HTTPException(status_code=409, detail='Stop navigation, Auto Walk and Hand Control before stopping the lidar.')
-    ros1_lidar(request).stop()
+    ros2_lidar(request).stop()
     return lidar_payload(request.app.state)
 
 
@@ -1226,25 +1226,25 @@ def set_lidar_mode(request: Request, payload: LidarModeRequest):
     if navigation_running(request):
         raise HTTPException(status_code=409, detail='Stop the navigation session before changing mode.')
     try:
-        ros1_lidar(request).set_mode(payload.mode, payload.map_name,
+        ros2_lidar(request).set_mode(payload.mode, payload.map_name,
                                      (payload.initial_x, payload.initial_y, payload.initial_yaw))
         return lidar_payload(request.app.state)
-    except Ros1LidarError as exc:
+    except Ros2LidarError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.post('/api/robot/lidar/maps/save')
 def save_lidar_map(request: Request, payload: LidarMapSaveRequest):
     try:
-        return ros1_lidar(request).save_map(payload.name)
-    except Ros1LidarError as exc:
+        return ros2_lidar(request).save_map(payload.name)
+    except Ros2LidarError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.get('/api/robot/lidar/map.png')
 def lidar_map_png(request: Request):
     from fastapi.responses import FileResponse
-    path = ros1_lidar(request).map_png()
+    path = ros2_lidar(request).map_png()
     if path is None:
         raise HTTPException(status_code=404, detail='No map yet.')
     return FileResponse(str(path), media_type='image/png', headers={'Cache-Control': 'no-store'})
@@ -1254,8 +1254,8 @@ def lidar_map_png(request: Request):
 def set_lidar_gate(request: Request, payload: LidarGateRequest):
     values = {key: value for key, value in payload.dict().items() if value is not None}
     try:
-        return {'settings': ros1_lidar(request).set_gate_settings(values)}
-    except Ros1LidarError as exc:
+        return {'settings': ros2_lidar(request).set_gate_settings(values)}
+    except Ros2LidarError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
@@ -1264,9 +1264,9 @@ def set_lidar_initial_pose(request: Request, payload: PoseRequest):
     if navigation_running(request):
         raise HTTPException(status_code=409, detail='Stop the navigation session before setting the pose.')
     try:
-        ros1_lidar(request).set_initial_pose(payload.x, payload.y, payload.yaw)
+        ros2_lidar(request).set_initial_pose(payload.x, payload.y, payload.yaw)
         return lidar_payload(request.app.state)
-    except Ros1LidarError as exc:
+    except Ros2LidarError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
@@ -1286,7 +1286,7 @@ def start_navigation(request: Request, payload: NavigationGoalRequest):
             # Live FSM, limits and the lidar gate are checked again in stream_velocity.
             return state.robot_navigation.start(payload.x, payload.y, payload.yaw,
                                                 max_linear=payload.max_linear, max_turn=payload.max_turn)
-    except (NavigationError, Ros1LidarError) as exc:
+    except (NavigationError, Ros2LidarError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 

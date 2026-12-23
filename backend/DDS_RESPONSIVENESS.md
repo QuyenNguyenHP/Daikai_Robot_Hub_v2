@@ -63,12 +63,13 @@ check. Synthetic transport/model success does not establish USB performance or
 sustained Unitree responsiveness on Jetson; repeat the hardware read-only checks
 below with the camera and recognition active before physical use.
 
-The ROS1 lidar path (`ros1_lidar.py`, `ros1_worker.py`) runs Noetic in separate
-subprocesses on a loopback master (port 11411). The lidar gate called inside
-`stream_velocity` only reads the newest scan file and takes a short lock of its own,
-never the lidar lifecycle lock, and never an RPC. Navigation reuses `stream_velocity`
-and never retries a goal or velocity after an unknown outcome. Hardware-free tests:
-`test_lidar_navigation.py`; see [LIDAR_ROS1.md](LIDAR_ROS1.md).
+The ROS2 lidar path (`ros2_lidar.py`, `ros2_lidar_worker.py`) runs sllidar, rf2o,
+slam_toolbox and Nav2 in separate subprocesses in the camera's local ROS domain.
+The lidar gate called inside `stream_velocity` only reads the newest scan file and
+takes a short lock of its own, never the lidar lifecycle lock, and never an RPC.
+Navigation reuses `stream_velocity` and never retries a goal or velocity after an
+unknown outcome. Hardware-free tests: `test_lidar_navigation.py`; see
+[LIDAR_ROS2.md](LIDAR_ROS2.md).
 
 Run from the repository root. Tests use mocked clients and do not move the robot:
 

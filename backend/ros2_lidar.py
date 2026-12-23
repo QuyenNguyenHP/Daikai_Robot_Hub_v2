@@ -1,8 +1,9 @@
-"""Manage the ROS1 Noetic lidar, SLAM and navigation processes.
+"""Manage the ROS2 lidar, SLAM (slam_toolbox) and navigation (Nav2) processes.
 
-ROS1 runs in separate subprocesses with the Noetic environment; the Unitree
-backend process never imports rospy. Data comes back through the latest-sample
-files written by backend/ros1_worker.py.
+ROS2 runs in separate subprocesses (Foxy plus the lidar colcon workspace) in
+the same local ROS domain as the RealSense camera; the Unitree backend process
+never imports rclpy. Data comes back through the latest-sample files written
+by backend/ros2_lidar_worker.py.
 
 The lidar gate (backend/lidar_gate.py) limits autonomous velocity commands
 only. It is armed while the user keeps the lidar started: a stale scan, a
@@ -14,7 +15,6 @@ import math
 import os
 import re
 import signal
-import socket
 import subprocess
 import tempfile
 import threading
@@ -25,19 +25,17 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from backend import lidar_gate
+from backend.ros2_runtime import ros_environment, ros_prefix
 
 REPOSITORY = Path(__file__).resolve().parents[1]
-LAUNCH_DIRECTORY = Path(__file__).resolve().parent / 'ros1'
+LAUNCH_DIRECTORY = Path(__file__).resolve().parent / 'ros2_lidar'
 MAP_NAME = re.compile(r'^[A-Za-z0-9_-]{1,40}$')
 MODES = ('off', 'mapping', 'navigation')
-# Environment variables of ROS2 or the Unitree process that must not reach ROS1.
-CLEARED = ('AMENT_PREFIX_PATH', 'COLCON_PREFIX_PATH', 'RMW_IMPLEMENTATION', 'ROS_VERSION',
-           'ROS_DISTRO', 'ROS_PYTHON_VERSION', 'ROS_LOCALHOST_ONLY', 'ROS_DOMAIN_ID',
-           'PYTHONPATH', 'PYTHONHOME', 'CMAKE_PREFIX_PATH', 'ROS_PACKAGE_PATH',
-           'CYCLONEDDS_URI', 'LD_LIBRARY_PATH', 'VIRTUAL_ENV')
+# Self-filter box margin beyond the gate footprint (metres).
+SELF_FILTER_MARGIN = 0.03
 
 
-class Ros1LidarError(RuntimeError):
+class Ros2LidarError(RuntimeError):
     pass
 
 
@@ -58,13 +56,13 @@ def env_float(name, default):
     return value if math.isfinite(value) else float(default)
 
 
-class Ros1LidarService:
+class Ros2LidarService:
     def __init__(self, maps_directory=None):
         self._lock = threading.RLock()
         # The gate runs inside the 20 Hz command loop: it only takes this short
         # lock, never the lifecycle lock held while processes start or stop.
         self._gate_lock = threading.Lock()
-        self._launcher = ThreadPoolExecutor(max_workers=1, thread_name_prefix='ros1-launcher')
+        self._launcher = ThreadPoolExecutor(max_workers=1, thread_name_prefix='lidar-launcher')
         self._processes = {}
         self._logs = deque(maxlen=60)
         self._directory = None
@@ -75,10 +73,8 @@ class Ros1LidarService:
         self._gate_settings = dict(lidar_gate.DEFAULT_SETTINGS)
         self._last_gate = None
         self._cache = {}
-        self.python = os.getenv('R1_ROS1_PYTHON', '/usr/bin/python3')
-        self.noetic = Path(os.getenv('R1_ROS1_PREFIX', '/opt/ros/noetic'))
-        self.workspace = Path(os.path.expanduser(os.getenv('R1_ROS1_WS', '~/ros1_ws')))
-        self.master_port = int(os.getenv('R1_ROS1_MASTER_PORT', '11411'))
+        self.python = os.getenv('R1_ROS_PYTHON', '/usr/bin/python3')
+        self.workspace = Path(os.path.expanduser(os.getenv('R1_LIDAR_WS', '~/ros2_lidar_ws'))) / 'install'
         self.serial_port = os.getenv('R1_LIDAR_SERIAL_PORT') or default_serial_port()
         self.mount = {
             'x': env_float('R1_LIDAR_X', 0.0), 'y': env_float('R1_LIDAR_Y', 0.0),
@@ -90,29 +86,25 @@ class Ros1LidarService:
     # --- configuration --------------------------------------------------------
     def configuration_error(self):
         if not Path(self.python).is_file():
-            return 'ROS1 Python not found: ' + self.python
-        if not (self.noetic / 'setup.bash').is_file():
-            return 'ROS1 Noetic not found at %s. Set R1_ROS1_PREFIX.' % self.noetic
-        if not (self.workspace / 'devel/setup.bash').is_file():
-            return 'ROS1 workspace not built: run deploy/ros1/setup_ros1_ws.sh (%s).' % self.workspace
+            return 'ROS Python not found: ' + self.python
+        prefix = ros_prefix()
+        if not (prefix / 'share/nav2_bt_navigator').is_dir():
+            return 'ROS2 Nav2 is not installed at %s.' % prefix
+        for package in ('sllidar_ros2', 'rf2o_laser_odometry', 'slam_toolbox'):
+            if not (self.workspace / 'share' / package).is_dir():
+                return 'Lidar workspace not built: run deploy/ros2/setup_lidar_ws.sh (%s missing).' % package
         return None
 
     def _environment(self):
-        env = os.environ.copy()
-        for key in CLEARED:
-            env.pop(key, None)
-        env['ROS_MASTER_URI'] = 'http://127.0.0.1:%d' % self.master_port
-        env['ROS_IP'] = '127.0.0.1'
-        env['ROS_HOME'] = str(Path(tempfile.gettempdir()) / ('daikai-ros1-%d' % os.getuid()))
-        env['PYTHONNOUSERSITE'] = '1'
+        env = ros_environment(overlays=(self.workspace,))
         env['PYTHONUNBUFFERED'] = '1'
+        env['RCUTILS_COLORIZED_OUTPUT'] = '0'
         return env
 
-    def _shell(self, command):
-        """Run `command` with Noetic and the workspace sourced, ROS2 left out."""
-        script = 'source %s/setup.bash && source %s/devel/setup.bash && exec %s' % (
-            self.noetic, self.workspace, command)
-        return ['/bin/bash', '-c', script]
+    def _ros2_launch(self, launch_file, **arguments):
+        return [self.python, '-c', 'from ros2cli.cli import main; raise SystemExit(main())',
+                'launch', str(LAUNCH_DIRECTORY / launch_file),
+                *['%s:=%s' % (key, value) for key, value in arguments.items()]]
 
     def _launch(self, name, command):
         guarded = [self.python, '-m', 'backend.process_guard', str(os.getpid()), *command]
@@ -127,7 +119,7 @@ class Ros1LidarService:
             for line in process.stdout:
                 self._logs.append('%s: %s' % (name, line.rstrip()[:600]))
             process.stdout.close()
-        threading.Thread(target=output, name='ros1-%s-log' % name, daemon=True).start()
+        threading.Thread(target=output, name='lidar-%s-log' % name, daemon=True).start()
 
     def _alive(self, name):
         process = self._processes.get(name)
@@ -145,18 +137,6 @@ class Ros1LidarService:
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             process.wait(timeout=3)
-
-    def _wait_master(self, timeout=10.0):
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            if not self._alive('master'):
-                raise Ros1LidarError('roscore exited. Check the ROS1 log.')
-            try:
-                with socket.create_connection(('127.0.0.1', self.master_port), timeout=0.3):
-                    return
-            except OSError:
-                time.sleep(0.2)
-        raise Ros1LidarError('roscore did not start within %.0f s.' % timeout)
 
     # --- IPC files ------------------------------------------------------------
     def _path(self, name):
@@ -179,7 +159,7 @@ class Ros1LidarService:
 
     def _request(self, kind, timeout=5.0, **values):
         if self._directory is None or not self._alive('worker'):
-            raise Ros1LidarError('Start the lidar first.')
+            raise Ros2LidarError('Start the lidar first.')
         request_id = uuid.uuid4().hex
         requests = self._path('requests')
         tmp = requests / ('.%s.tmp' % request_id)
@@ -195,10 +175,10 @@ class Ros1LidarService:
                 continue
             ack.unlink()
             if not result.get('ok'):
-                raise Ros1LidarError(result.get('error') or 'ROS1 request failed.')
+                raise Ros2LidarError(result.get('error') or 'ROS2 lidar request failed.')
             return result
         # Unknown outcome: report it; the caller must check status, not retry.
-        raise Ros1LidarError('No answer from the ROS1 bridge for %s; check the status before retrying.' % kind)
+        raise Ros2LidarError('No answer from the lidar bridge for %s; check the status before retrying.' % kind)
 
     # --- scan and gate --------------------------------------------------------
     def scan(self):
@@ -242,7 +222,7 @@ class Ros1LidarService:
             try:
                 self._gate_settings = lidar_gate.validate_settings(values, self._gate_settings)
             except ValueError as exc:
-                raise Ros1LidarError(str(exc)) from exc
+                raise Ros2LidarError(str(exc)) from exc
             return dict(self._gate_settings)
 
     # --- lifecycle ------------------------------------------------------------
@@ -250,33 +230,33 @@ class Ros1LidarService:
         with self._lock:
             error = self.configuration_error()
             if error:
-                raise Ros1LidarError(error)
+                raise Ros2LidarError(error)
             if not Path(self.serial_port).exists():
-                raise Ros1LidarError('Lidar serial port not found: %s. Check the USB cable or set R1_LIDAR_SERIAL_PORT.' % self.serial_port)
+                raise Ros2LidarError('Lidar serial port not found: %s. Check the USB cable or set R1_LIDAR_SERIAL_PORT.' % self.serial_port)
             if self._alive('driver'):
                 return self.status()
             self._stop_processes()
             if self._directory is None:
                 base = '/dev/shm' if Path('/dev/shm').is_dir() else None
-                self._directory = tempfile.TemporaryDirectory(prefix='daikai-ros1-', dir=base)
+                self._directory = tempfile.TemporaryDirectory(prefix='daikai-lidar-', dir=base)
             self._cache.clear()
             self._error = None
             self._mode = 'off'
             self._map_name = None
             try:
-                self._launch('master', self._shell('roscore -p %d' % self.master_port))
-                self._wait_master()
                 m = self.mount
-                self._launch('driver', self._shell(
-                    'roslaunch --wait %s serial_port:=%s x:=%s y:=%s z:=%s yaw:=%s roll:=%s' % (
-                        LAUNCH_DIRECTORY / 'lidar.launch', self.serial_port,
-                        m['x'], m['y'], m['z'], m['yaw'], m['roll'])))
-                self._launch('worker', self._shell('%s -m backend.ros1_worker %s' % (
-                    self.python, self._directory.name)))
+                # Launch arguments are parsed as YAML: keep floats explicit (repr).
+                self._launch('driver', self._ros2_launch(
+                    'lidar.launch.py', serial_port=self.serial_port,
+                    **{key: repr(float(m[key])) for key in ('x', 'y', 'z', 'yaw', 'roll')}))
+                box = self.self_filter_box()
+                self._launch('worker', [self.python, '-m', 'backend.ros2_lidar_worker', self._directory.name,
+                                        '--mount', *[repr(float(m[k])) for k in ('x', 'y', 'yaw', 'roll')],
+                                        '--box', *[repr(v) for v in box]])
             except Exception as exc:
                 self._stop_processes()
                 self._error = str(exc)
-                raise Ros1LidarError(str(exc)) from exc
+                raise Ros2LidarError(str(exc)) from exc
             # Arm only once the processes exist; from here a stale scan stops autonomous motion.
             with self._gate_lock:
                 self._armed = True
@@ -284,26 +264,31 @@ class Ros1LidarService:
 
     def set_mode(self, mode, map_name=None, initial_pose=(0.0, 0.0, 0.0)):
         if mode not in MODES:
-            raise Ros1LidarError('Unknown mode: %s' % mode)
+            raise Ros2LidarError('Unknown mode: %s' % mode)
         with self._lock:
             if not self._alive('driver') or not self._alive('worker'):
-                raise Ros1LidarError('Start the lidar first.')
+                raise Ros2LidarError('Start the lidar first.')
             if mode == 'navigation':
                 map_yaml = self.map_path(map_name)
                 if not map_yaml.is_file():
-                    raise Ros1LidarError('Map not found: %s' % map_name)
+                    raise Ros2LidarError('Map not found: %s' % map_name)
             self._terminate('slam')
-            if self._mode == 'navigation':
-                self._request('unload_map')
+            # Forget the previous mode's map, goal and plan before the next one starts.
+            self._request('reset_navigation')
+            for name in ('map.json', 'map.png', 'pose.json'):
+                try:
+                    self._path(name).unlink()
+                except (FileNotFoundError, AttributeError):
+                    pass
             self._mode = 'off'
             self._map_name = None
             if mode == 'mapping':
-                self._launch('slam', self._shell('roslaunch --wait %s' % (LAUNCH_DIRECTORY / 'mapping.launch')))
+                self._launch('slam', self._ros2_launch('mapping.launch.py'))
             elif mode == 'navigation':
-                self._request('load_map', path=str(map_yaml))
                 x, y, yaw = initial_pose
-                self._launch('slam', self._shell('roslaunch --wait %s initial_x:=%s initial_y:=%s initial_yaw:=%s' % (
-                    LAUNCH_DIRECTORY / 'navigation.launch', float(x), float(y), float(yaw))))
+                self._launch('slam', self._ros2_launch(
+                    'navigation.launch.py', map=str(map_yaml), initial_x=repr(float(x)),
+                    initial_y=repr(float(y)), initial_yaw=repr(float(yaw))))
                 self._map_name = map_name
             self._mode = mode
             return self.status()
@@ -324,7 +309,7 @@ class Ros1LidarService:
             return self.status()
 
     def _stop_processes(self):
-        for name in ('slam', 'worker', 'driver', 'master'):
+        for name in ('slam', 'worker', 'driver'):
             self._terminate(name)
 
     def shutdown(self):
@@ -333,10 +318,23 @@ class Ros1LidarService:
         finally:
             self._launcher.shutdown()
 
+    def self_filter_box(self):
+        """Robot box (front, rear, half width) whose returns are dropped from /scan_filtered."""
+        values = os.getenv('R1_LIDAR_SELF_BOX', '')
+        try:
+            box = tuple(float(v) for v in values.split(',')) if values else ()
+        except ValueError:
+            box = ()
+        if len(box) != 3 or not all(math.isfinite(v) and 0 < v <= 1.5 for v in box):
+            d = lidar_gate.DEFAULT_SETTINGS
+            box = tuple(round(d[key] + SELF_FILTER_MARGIN, 3)
+                        for key in ('footprint_front_m', 'footprint_rear_m', 'footprint_half_width_m'))
+        return box
+
     # --- maps -----------------------------------------------------------------
     def map_path(self, name):
         if not isinstance(name, str) or not MAP_NAME.match(name):
-            raise Ros1LidarError('Map names use 1-40 letters, digits, "-" or "_".')
+            raise Ros2LidarError('Map names use 1-40 letters, digits, "-" or "_".')
         return self.maps_directory / ('%s.yaml' % name)
 
     def list_maps(self):
@@ -348,7 +346,7 @@ class Ros1LidarService:
         path = self.map_path(name)
         with self._lock:
             if self._mode != 'mapping':
-                raise Ros1LidarError('Start mapping before saving a map.')
+                raise Ros2LidarError('Start mapping before saving a map.')
             self.maps_directory.mkdir(parents=True, exist_ok=True)
             result = self._request('save_map', timeout=10.0, path=str(path))
         return {'name': name, 'width': result.get('width'), 'height': result.get('height'), 'maps': self.list_maps()}
@@ -361,7 +359,7 @@ class Ros1LidarService:
     def send_goal(self, x, y, yaw):
         with self._lock:
             if self._mode != 'navigation':
-                raise Ros1LidarError('Select a saved map and start navigation first.')
+                raise Ros2LidarError('Select a saved map and start navigation first.')
         return self._request('goal', x=float(x), y=float(y), yaw=float(yaw))
 
     def cancel_goal(self):
@@ -372,7 +370,7 @@ class Ros1LidarService:
     def set_initial_pose(self, x, y, yaw):
         with self._lock:
             if self._mode != 'navigation':
-                raise Ros1LidarError('Start navigation on a saved map first.')
+                raise Ros2LidarError('Start navigation on a saved map first.')
         return self._request('initial_pose', x=float(x), y=float(y), yaw=float(yaw))
 
     def navigation_active(self):
@@ -391,11 +389,11 @@ class Ros1LidarService:
     def status(self, include_points=False):
         with self._lock:
             now = time.monotonic()
-            processes = {name: self._alive(name) for name in ('master', 'driver', 'worker', 'slam')}
+            processes = {name: self._alive(name) for name in ('driver', 'worker', 'slam')}
             error = self._error
             for name, process in self._processes.items():
                 if process.poll() is not None:
-                    error = '%s exited (%s). Check the ROS1 log below.' % (name, process.returncode)
+                    error = '%s exited (%s). Check the lidar log below.' % (name, process.returncode)
             mode, map_name = self._mode, self._map_name
             logs = list(self._logs)
         with self._gate_lock:
@@ -416,6 +414,7 @@ class Ros1LidarService:
             'processes': processes, 'mode': mode, 'map_name': map_name, 'maps': self.list_maps(),
             'scan': None if scan is None else {
                 'age_s': round(age, 3), 'hz': scan.get('hz'), 'raw_points': scan.get('raw_points'),
+                'self_points': scan.get('self_points'), 'self_filter_box': list(self.self_filter_box()),
                 'binned_points': len(scan.get('points') or [])},
             'gate': dict(self.gate_state(), settings=settings, last=last_gate),
             'pose': pose or None,

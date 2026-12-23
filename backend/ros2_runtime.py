@@ -21,7 +21,9 @@ def ros_prefix(env=None):
     return Path('/opt/ros/' + ROS2_DISTROS[0])
 
 
-def ros_environment():
+def ros_environment(overlays=()):
+    """Environment for ROS2 subprocesses; `overlays` are extra install prefixes
+    (for example the lidar colcon workspace) applied on top of the base prefix."""
     env = os.environ.copy()
     localhost_only = env.get('ROS_LOCALHOST_ONLY', '1')
     env['PYTHONNOUSERSITE'] = '1'
@@ -39,7 +41,7 @@ def ros_environment():
         raise RuntimeError('ROS2 not found at %s. Set R1_ROS_PREFIX.' % prefix)
     visited = set()
 
-    def read(path):
+    def read(path, prefix):
         path = path.resolve()
         if path in visited or not path.is_file():
             return
@@ -51,7 +53,7 @@ def ros_environment():
             action = parts[0]
             if action == 'source':
                 target = prefix / parts[1]
-                read(target if target.suffix == '.dsv' else target.with_suffix('.dsv'))
+                read(target if target.suffix == '.dsv' else target.with_suffix('.dsv'), prefix)
                 continue
             if len(parts) < 3:
                 raise RuntimeError('Invalid ROS environment hook: %s' % path)
@@ -68,8 +70,9 @@ def ros_environment():
             else:
                 raise RuntimeError('Unsupported ROS hook: %s' % action)
 
-    for package in sorted((prefix / 'share').glob('*/package.dsv')):
-        read(package)
+    for base in (prefix, *[Path(overlay) for overlay in overlays]):
+        for package in sorted((base / 'share').glob('*/package.dsv')):
+            read(package, base)
     # ROS and Unitree must use separate DDS domains/participants.
     env['ROS_DOMAIN_ID'] = env.get('R1_CAMERA_ROS_DOMAIN_ID', '42')
     # ROS package hooks default this to 0; our camera workers default to local.
