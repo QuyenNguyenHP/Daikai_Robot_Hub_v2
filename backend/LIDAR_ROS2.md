@@ -127,7 +127,11 @@ cd ~/Daikai_Robot_Hub_v2 && deploy/ros2/setup_lidar_ws.sh
 ```
 
 This builds `sllidar_ros2`, `rf2o_laser_odometry` (with a Foxy header patch)
-and `slam_toolbox` (`foxy-devel`) in `~/ros2_lidar_ws`. The build takes about
+and `slam_toolbox` (`foxy-devel`) in `~/ros2_lidar_ws`. slam_toolbox is patched
+to keep 10 scans waiting for the odom transform instead of 1: rf2o publishes
+`odom → base_link` only after it has processed a scan, and with a queue of 1
+most scans were dropped ("Message Filter dropping message … reason
+'Unknown'"). Stop SLAM and navigation before rebuilding. The build takes about
 half an hour with 2 compiler jobs. Nav2 and `tf2_ros` come from the installed
 Foxy packages. The user must be in the `dialout` group for the serial port.
 

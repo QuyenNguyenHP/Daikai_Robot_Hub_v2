@@ -31,6 +31,14 @@ if [ ! -f /opt/ros/foxy/include/tf2_geometry_msgs/tf2_geometry_msgs.hpp ]; then
     xargs -r sed -i 's#tf2_geometry_msgs/tf2_geometry_msgs.hpp#tf2_geometry_msgs/tf2_geometry_msgs.h#'
 fi
 
+# slam_toolbox foxy-devel waits for odom TF with a queue of 1 scan. rf2o publishes
+# odom -> base_link only after processing that scan (~0.1-0.2 s later), so the
+# next scan evicts the waiting one and most scans are dropped ("Message Filter
+# dropping message ... reason 'Unknown'"). Allow 10 waiting scans.
+sed -i 's/\*scan_filter_sub_, \*tf_, odom_frame_, 1, shared_from_this()/*scan_filter_sub_, *tf_, odom_frame_, 10, shared_from_this()/' \
+  "$SRC/slam_toolbox/src/slam_toolbox_common.cpp"
+grep -q 'odom_frame_, 10, shared_from_this()' "$SRC/slam_toolbox/src/slam_toolbox_common.cpp"
+
 unset PYTHONPATH CMAKE_PREFIX_PATH AMENT_PREFIX_PATH COLCON_PREFIX_PATH ROS_PACKAGE_PATH \
       ROS_DISTRO ROS_VERSION ROS_PYTHON_VERSION || true
 set +u
