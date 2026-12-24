@@ -1,5 +1,6 @@
 """Keep-out zones and map editing. No ROS, no robot motion."""
 import json
+import os
 import tempfile
 import time
 import unittest
@@ -125,6 +126,27 @@ class ServiceZoneTests(unittest.TestCase):
         (Path(service._directory.name) / 'pose.json').write_text(json.dumps(
             {'x': 0, 'y': 0, 'yaw': 0, 'updated_at': time.monotonic() - 5}))
         self.assertEqual(service.autonomous_gate((-0.2, 0.0, 0.3)), (0.0, 0.0, 0.3))
+
+    def test_new_pose_and_replaced_scan_with_same_file_timestamp(self):
+        service = self.service()
+        self.fresh(service)
+        directory = Path(service._directory.name)
+        pose, scan = directory / 'pose.json', directory / 'scan.json'
+        stamp = 1600000000
+        for path in (pose, scan):
+            os.utime(path, (stamp, stamp))
+        self.assertIsNotNone(service.map_pose(1.0))
+        self.assertEqual(service.scan()[0]['points'], [[3.0, 0.0]])
+        payload = json.loads(pose.read_text())
+        payload['updated_at'] -= 5.0
+        pose.write_text(json.dumps(payload))
+        os.utime(pose, (stamp, stamp))
+        self.assertIsNone(service.map_pose(1.0))
+        replacement = directory / 'scan.tmp'
+        replacement.write_text(scan.read_text().replace('3.0, 0.0', '0.1, 0.0'))
+        os.utime(replacement, (stamp, stamp))
+        replacement.replace(scan)
+        self.assertEqual(service.scan()[0]['points'], [[0.1, 0.0]])
 
     def test_zones_do_not_apply_outside_navigation_mode(self):
         service = self.service()

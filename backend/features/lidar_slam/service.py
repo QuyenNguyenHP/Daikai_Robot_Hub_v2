@@ -180,14 +180,20 @@ class Ros2LidarService:
         if path is None:
             return {}
         try:
-            mtime = path.stat().st_mtime_ns
+            # Jetson can give consecutive writes the same timestamp. Always
+            # read the small pose used by the keep-out check. The worker
+            # atomically replaces larger snapshots, changing their inode.
+            if name == 'pose.json':
+                return json.loads(path.read_text())
+            stat = path.stat()
+            version = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
             cached = self._cache.get(name)
-            if cached and cached[0] == mtime:
+            if cached and cached[0] == version:
                 return cached[1]
             value = json.loads(path.read_text())
         except (OSError, ValueError):
             return {}
-        self._cache[name] = (mtime, value)
+        self._cache[name] = (version, value)
         return value
 
     def _request(self, kind, timeout=5.0, **values):
