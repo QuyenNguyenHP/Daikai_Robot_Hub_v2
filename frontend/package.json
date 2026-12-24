@@ -10,7 +10,8 @@
   "scripts": {
     "dev": "vite --host 0.0.0.0",
     "build": "vite build",
-    "preview": "vite preview --host 0.0.0.0"
+    "preview": "vite preview --host 0.0.0.0",
+    "test": "node --test tests/*.mjs && node scripts/check-robot-model.mjs"
   },
   "dependencies": {
     "@emotion/react": "^11.14.0",

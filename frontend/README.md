@@ -1,71 +1,13 @@
-# Frontend Structure
+# Frontend structure
 
-The frontend is organized by responsibility so pages, camera behavior, and API
-calls can be changed independently.
+[Feature map](../docs/architecture/OVERVIEW.md) · [API contract](../tests/integration/routes.txt)
 
-```text
-src/
-├── components/                 Reusable visual components
-│   ├── AppHeader.jsx
-│   ├── CameraStage.jsx
-│   ├── RobotControlPanel.jsx
-│   ├── RobotSpeechPanel.jsx
-│   └── BatteryStatus.jsx
-├── hooks/                      Reusable React state/lifecycle logic
-│   ├── useBrowserCamera.js
-│   └── useCameraSource.js
-├── pages/                      Complete application screens
-│   ├── EnrollmentPage.jsx
-│   └── FirstPage.jsx
-├── services/                   Backend and browser-facing operations
-│   ├── api.js
-│   ├── camera.js
-│   └── detections.js
-├── App.jsx                     Navigation and shared API state
-├── main.jsx                    React entry point
-└── styles.css                  Global visual system
-```
-
-## Responsibilities
-
-### `components/`
-
-Components receive data and callbacks through props. They should not own page
-navigation or enrollment/recognition workflows. Put a component here when it is
-reusable or represents a clear piece of UI.
-
-### `pages/`
-
-Each file represents one navigation screen. Pages combine components, hooks,
-and services:
-
-- `FirstPage` controls recognition polling, detection results, manual robot
-  speech, and automatic recognized-name announcements.
-- `EnrollmentPage` controls sample capture, previews, and submission.
-
-### `hooks/`
-
-- `useBrowserCamera` owns `getUserMedia`, media tracks, and browser-camera
-  cleanup.
-- `useCameraSource` provides one interface for selecting, starting, and stopping
-  either the webcam or Unitree camera.
-
-Camera lifecycle changes should normally be made here rather than repeated in
-individual pages.
-
-### `services/`
-
-- `api.js` is the only module that knows backend URLs and HTTP endpoint details.
-- `camera.js` captures browser video frames and waits for Unitree connection.
-- `detections.js` adds image dimensions and smooths bounding boxes.
-
-If a backend endpoint changes, update `services/api.js`; page components should
-not contain raw `fetch` calls.
-
-### `App.jsx`
-
-`App` only owns state shared across screens: current page, API health, and
-backend connection errors. It does not contain camera or recognition logic.
+- `src/main.jsx` mounts React and loads the stylesheet manifest.
+- `src/app/` contains the header, page selection, health polling and navigation items.
+- `src/features/<name>/` groups each page with its components, styles and local API calls.
+- `src/shared/api/client.js` owns request timeouts, error messages and WebSocket URL construction. Shared APIs live next to it. A timed-out command may still be pending.
+- `src/shared/hooks/` owns common socket cleanup and the ROS2 session. Console shares a single control status connection between its panels.
+- `src/shared/styles/index.css` preserves the cascade across base styles and feature styles.
 
 ## Development
 
@@ -81,28 +23,29 @@ node --version
 Then install and start the frontend:
 
 ```bash
-npm install
+npm ci
 npm run dev
 ```
 
 Set a remote backend before starting Vite when required:
 
 ```bash
-export VITE_API_URL=http://BACKEND_IP:8000
+export VITE_API_URL=http://BACKEND_IP:8010
 npm run dev
 ```
 
 Verify a production build:
 
 ```bash
+npm test
 npm run build
 ```
 
 ## Adding a page
 
-1. Create `src/pages/NewPage.jsx`.
-2. Add its navigation item to `components/AppHeader.jsx`.
-3. Render it conditionally from `App.jsx`.
+1. Create `src/features/new-page/NewPage.jsx`.
+2. Add its navigation item to `src/app/navigation.js`.
+3. Render it conditionally from `src/app/App.jsx`.
 
 For a larger application, React Router can replace the current small
 state-based navigation without changing the existing page components.
@@ -117,7 +60,7 @@ Services. The original reference file is preserved.
 
 `MonitorPage` is loaded separately so Three.js is not bundled into the control
 pages. `RobotModel` loads an optimized indexed GLB through Vite's asset pipeline.
-The original root `R1_full_robot.stl` is preserved, but is not downloaded by the
+The original `assets/R1_full_robot.stl` is preserved, but is not downloaded by the
 web viewer. The GLB is 1,760,452 bytes / 79,997 triangles, compared with the
 31,407,184-byte / 628,142-triangle STL (94.4% fewer bytes, 87.3% fewer triangles).
 Geometry is fetched and decoded once per page session; viewer instances clone

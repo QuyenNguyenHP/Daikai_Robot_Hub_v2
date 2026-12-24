@@ -1,0 +1,16 @@
+/* R1 HUD theme shared across every frontend page. */
+body { background: radial-gradient(ellipse at 50% 40%, #0f2340 0, var(--bg) 70%); color: var(--txt); }
+button, input, select, textarea { font-family: Inter, sans-serif; }
+.topbar { background: rgba(7,13,23,.85); grid-template-columns: auto minmax(0, 1fr) auto; gap: 28px; }
+nav { justify-content: center; min-width: 0; }
+nav button { padding: 0 15px; font-size: 12px; white-space: nowrap; letter-spacing: .02em; }
+nav button.active { color: var(--cyan); background: linear-gradient(0deg, rgba(79,195,247,.08), transparent); }
+.api-status.online i, .status-pill.live i { background: var(--ok); box-shadow: 0 0 10px rgba(61,220,151,.6); }
+.eyebrow { letter-spacing: .14em; font-weight: 600; }
+.battery-metrics dd, .imu-group dd, .robot-mode strong, .stereo-metrics strong, .service-meta, .polishing-value { font-family: var(--mono); }
+.status-pill { font-family: var(--mono); font-size: 10px; white-space: nowrap; }
+.button.primary { background: var(--cyan); color: #071522; }
+.button.secondary { background: rgba(14,26,44,.72); border-color: var(--panel-border); }
+.button.secondary:hover:not(:disabled), .movement-button:hover:not(:disabled) { border-color: var(--cyan); background: rgba(79,195,247,.1); }
+button:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--cyan); outline-offset: 3px; }
+.control-dialog, .model-loading-content { background: #0e1a2c; border-color: var(--panel-border); border-radius: 14px; }

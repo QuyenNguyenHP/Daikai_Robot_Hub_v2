@@ -1,0 +1,42 @@
+/* Native robot speech and photo enrollment. */
+.tts-panel { padding: 22px; }
+.tts-description, .enroll-description { color: var(--muted); font-size: 12px; line-height: 1.7; }
+.tts-form textarea { resize: vertical; min-height: 100px; width: 100%; padding: 12px; border: 1px solid var(--panel-border); border-radius: 10px; background: rgba(7,13,23,.6); color: var(--txt); line-height: 1.6; }
+.tts-counter { display: block; text-align: right; margin: 6px 0 16px; color: var(--muted); font: 10px var(--mono); }
+.tts-options { display: grid; grid-template-columns: 1fr; gap: 24px; margin-bottom: 20px; }
+.tts-options label { color: var(--muted); font-size: 12px; }
+.tts-options strong { float: right; font: 11px var(--mono); color: var(--cyan); }
+.tts-options select { display: block; width: 100%; padding: 10px; margin-top: 10px; color: var(--txt); background: #0e1a2c; border: 1px solid var(--panel-border); border-radius: 8px; }
+.tts-options input { display: block; width: 100%; accent-color: var(--cyan); margin: 22px 0 0; }
+.face-enrollment-dialog { width: min(620px, calc(100vw - 28px)); max-height: min(90dvh, 900px); padding: 0; color: var(--txt); background: #0e1a2c; border: 1px solid var(--panel-border); border-radius: 14px; box-shadow: 0 24px 90px rgba(0,0,0,.6); overflow-y: auto; }
+.face-enrollment-dialog::backdrop { background: rgba(3,9,16,.8); backdrop-filter: blur(6px); }
+.face-enrollment-content { padding: 26px; }
+.face-enrollment-dialog .panel-heading { margin-bottom: 12px; align-items: flex-start; }
+.face-enrollment-dialog h2 { font-size: 22px; }
+.dialog-close { border: 1px solid var(--panel-border); background: transparent; color: var(--muted); border-radius: 7px; padding: 7px 10px; cursor: pointer; }
+.dialog-close:disabled { opacity: .4; cursor: not-allowed; }
+.enroll-photo-picker { margin: 20px 0 16px; text-align: center; padding: 22px 12px; border: 1px dashed #345371; border-radius: 10px; background: rgba(79,195,247,.025); }
+.enroll-photo-icon { display: block; font-size: 30px; margin-bottom: 12px; }
+.enroll-photo-picker strong { font-size: 13px; }
+.enroll-photo-picker p { font-size: 10px; color: var(--muted); margin: 10px 0 18px; line-height: 1.6; }
+.enroll-file-input { display: none; }
+.enroll-preview-grid { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 10px; }
+.enroll-preview { position: relative; min-width: 0; overflow: hidden; border: 1px solid var(--panel-border); border-radius: 8px; background: var(--bg); }
+.enroll-preview img { display: block; width: 100%; aspect-ratio: 1; object-fit: cover; }
+.enroll-preview button { position: absolute; top: 5px; right: 5px; padding: 4px 6px; background: rgba(7,13,23,.9); color: white; border: 1px solid var(--panel-border); border-radius: 5px; cursor: pointer; }
+.enroll-preview span { display: block; padding: 7px; color: var(--muted); font-size: 9px; text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
+.enroll-dialog-actions { display: flex; justify-content: flex-end; gap: 10px; margin-top: 22px; }
+.enroll-people { margin-top: 24px; padding-top: 20px; border-top: 1px solid var(--panel-border); }
+.enroll-people .eyebrow span { color: var(--muted); margin-left: 8px; }
+.enroll-people-list { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }
+.enroll-people-list span { padding: 6px 9px; border: 1px solid var(--panel-border); border-radius: 6px; color: var(--muted); font-size: 11px; }
+.face-enrollment-dialog .success-message p { margin-bottom: 0; }
+.face-enrollment-dialog li { overflow-wrap: anywhere; margin: 6px 0; }
+@media (max-width: 620px) {
+  .face-enrollment-content { padding: 20px; }
+  .enroll-preview-grid { grid-template-columns: repeat(3,minmax(0,1fr)); }
+  .enroll-dialog-actions { flex-direction: column-reverse; }
+  .tts-options { gap: 16px; }
+}
+
+.video-stream-actions { gap: 10px; flex-wrap: wrap; }

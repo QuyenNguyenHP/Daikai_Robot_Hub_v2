@@ -1,12 +1,12 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
 
 // Load the API module with the same origin/env globals supplied by Vite.
 globalThis.window = { location: { origin: 'http://localhost', hostname: 'localhost', protocol: 'http:' } }
-const source = (await readFile(new URL('../src/services/api.js', import.meta.url), 'utf8'))
-  .replaceAll('import.meta.env', '({})')
-const api = await import('data:text/javascript;base64,' + Buffer.from(source).toString('base64'))
+const api = {
+  ...await import('../src/shared/api/vision.js'),
+  ...await import('../src/features/robot-navigation/api.js'),
+}
 
 test('stop returns the backend status', async (t) => {
   t.mock.method(globalThis, 'fetch', async () => ({

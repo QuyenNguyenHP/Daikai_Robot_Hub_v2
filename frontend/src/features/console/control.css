@@ -1,0 +1,34 @@
+.robot-control-panel { padding: 20px 22px; }
+.control-title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.control-title-row h2 { margin: 4px 0 0; font: 600 18px Inter, sans-serif; }
+.control-safety { margin: 13px 0; color: var(--muted); font-size: 11px; line-height: 1.45; }
+.robot-mode { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; margin-bottom: 12px; padding: 10px 12px; border-radius: 9px; background: rgba(6, 15, 26, .6); border: 1px solid var(--panel-border); }
+.robot-mode span { color: var(--muted); font-size: 9px; letter-spacing: .13em; font-weight: 700; }
+.robot-mode strong { color: var(--cyan); font: 600 12px Inter, sans-serif; text-align: right; }
+.mode-detail { margin: 10px 0 0; color: var(--muted); font-size: 10px; line-height: 1.4; }
+.control-mode-actions { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+.robot-control-group { margin-top: 16px; padding-top: 14px; border-top: 1px solid var(--panel-border); }
+.robot-control-group h3 { margin: 0 0 10px; color: #dce6f2; font: 600 13px Inter, sans-serif; }
+.robot-control-group h3 small { margin-left: 6px; color: var(--muted); font: 500 9px 'Inter', sans-serif; letter-spacing: .06em; text-transform: uppercase; }
+.movement-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; }
+.movement-button { min-width: 0; min-height: 58px; padding: 5px; display: grid; place-content: center; gap: 2px; border-radius: 10px; color: #dce6f2; background: rgba(104, 127, 158, .09); border: 1px solid var(--panel-border); cursor: pointer; }
+.movement-button strong { color: var(--cyan); font-size: 19px; line-height: 1; }
+.movement-button span { color: var(--muted); font-size: 9px; }
+.movement-button:hover:not(:disabled) { background: rgba(104, 127, 158, .18); }
+.movement-button:disabled { opacity: .38; cursor: not-allowed; }
+.movement-button.stop { background: rgba(255, 86, 101, .1); border-color: rgba(255, 86, 101, .28); }
+.movement-button.stop strong, .movement-button.stop span { color: #ff9da7; }
+.robot-action-buttons { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.robot-action-buttons .button { min-width: 0; white-space: normal; }
+.button.danger { color: #ff9da7; background: rgba(255, 86, 101, .1); border-color: rgba(255, 86, 101, .28); }
+.polishing-options { display: grid; grid-template-columns: minmax(100px, .65fr) 1fr 1fr; gap: 10px; margin-top: 10px; }
+.polishing-options label { min-width: 0; padding: 10px 12px; border-radius: 9px; color: var(--muted); background: rgba(6, 15, 26, .5); border: 1px solid var(--panel-border); font-size: 10px; }
+.polishing-options label > span { display: flex; justify-content: space-between; gap: 8px; }
+.polishing-options strong { color: var(--cyan); font-weight: 600; }
+.polishing-options select { width: 100%; margin-top: 10px; padding: 7px; border-radius: 7px; color: #dce6f2; background: #0b1726; border: 1px solid var(--panel-border); }
+.polishing-options .MuiSlider-root { margin: 12px 0 0; padding: 6px 0; }
+.polishing-dialog { width: min(620px, 100%); }
+.polishing-dialog .polishing-options { margin-top: 18px; }
+.polishing-running-detail { margin-top: 14px !important; padding: 10px 12px; border-radius: 8px; color: #7cebd1 !important; background: rgba(67, 210, 160, .08); border: 1px solid rgba(67, 210, 160, .2); }
+.polishing-note { margin-top: 12px !important; font-size: 11px !important; }
+.robot-control-panel .error-message, .robot-control-panel .success-message { margin: 12px 0 0; }

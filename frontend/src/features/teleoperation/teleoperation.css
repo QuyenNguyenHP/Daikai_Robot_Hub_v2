@@ -1,0 +1,48 @@
+.teleoperation-page { width: 100%; max-width: 900px; min-height: calc(100vh - 194px); margin: 0 auto; }
+.teleoperation-panel { padding: 24px; }
+.teleoperation-heading { display: flex; align-items: center; justify-content: space-between; gap: 18px; }
+.teleoperation-heading h2 { margin: 4px 0 0; font: 600 21px Inter, sans-serif; }
+.teleoperation-warning { margin: 20px 0; padding: 13px 15px; color: #ffd3a5; background: rgba(255, 164, 75, .08); border: 1px solid rgba(255, 164, 75, .24); border-radius: 10px; font-size: 12px; line-height: 1.5; }
+.teleoperation-mode { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 14px; padding: 12px 14px; border-radius: 10px; background: rgba(6, 15, 26, .6); border: 1px solid var(--panel-border); }
+.teleoperation-mode span, .teleoperation-mode strong { display: block; }
+.teleoperation-mode span { color: var(--muted); font-size: 9px; font-weight: 700; letter-spacing: .13em; }
+.teleoperation-mode strong { margin-top: 3px; color: #dce6f2; font: 600 13px Inter, sans-serif; }
+.teleoperation-mode small { color: #ffb7bd; font-size: 10px; text-align: right; }
+.teleoperation-mode.ready { border-color: rgba(67, 210, 160, .25); background: rgba(67, 210, 160, .07); }
+.teleoperation-mode.ready strong, .teleoperation-mode.ready small { color: #9af2d0; }
+.teleoperation-mode-error { margin: -6px 0 14px; color: #ffb7bd; }
+.teleoperation-notification { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; gap: 14px; margin-bottom: 14px; padding: 12px 14px; border-radius: 10px; border: 1px solid rgba(67, 210, 160, .24); background: rgba(67, 210, 160, .08); }
+.teleoperation-notification.stopped { border-color: var(--panel-border); background: rgba(104, 127, 158, .09); }
+.teleoperation-notification strong, .teleoperation-notification span { display: block; }
+.teleoperation-notification strong { color: #9af2d0; font: 600 12px Inter, sans-serif; }
+.teleoperation-notification.stopped strong { color: #dce6f2; }
+.teleoperation-notification span { margin-top: 3px; color: var(--muted); font-size: 11px; }
+.teleoperation-notification > button { padding: 0; color: var(--muted); background: transparent; border: 0; cursor: pointer; font-size: 20px; line-height: 1; }
+.quest-access-card { display: grid; grid-template-columns: minmax(200px, .8fr) minmax(260px, 1.2fr) auto; align-items: center; gap: 14px; margin-bottom: 18px; padding: 14px; border-radius: 10px; background: rgba(85, 168, 223, .07); border: 1px solid rgba(85, 168, 223, .22); }
+.quest-access-card span, .quest-access-card strong { display: block; }
+.quest-access-card span { color: var(--cyan); font-size: 9px; font-weight: 700; letter-spacing: .14em; }
+.quest-access-card strong { margin-top: 4px; color: #dce6f2; font-size: 11px; line-height: 1.4; }
+.quest-access-card code { min-width: 0; overflow: hidden; color: #9ed7ff; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.xr-camera-picker { margin: 0 0 16px; padding: 0; border: 0; min-width: 0; }
+.xr-camera-picker legend { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 8px; padding: 0; }
+.xr-camera-picker legend span { color: var(--cyan); font-size: 9px; font-weight: 700; letter-spacing: .14em; }
+.xr-camera-picker legend small { color: var(--muted); font-size: 11px; }
+.xr-camera-options { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.xr-camera-option { position: relative; display: grid; gap: 3px; padding: 12px 14px; text-align: left; color: #dce6f2; background: rgba(6, 15, 26, .6); border: 1px solid var(--panel-border); border-radius: 10px; cursor: pointer; }
+.xr-camera-option strong { font: 600 13px Inter, sans-serif; }
+.xr-camera-option small { color: var(--muted); font-size: 10px; }
+.xr-camera-option b { position: absolute; top: 9px; right: 10px; color: var(--cyan); font-size: 9px; letter-spacing: .12em; }
+.xr-camera-option.selected { border-color: rgba(79, 195, 247, .6); background: rgba(79, 195, 247, .1); box-shadow: inset 0 0 0 1px rgba(79, 195, 247, .25); }
+.xr-camera-option:disabled { cursor: not-allowed; opacity: .45; }
+.xr-camera-picker:disabled .xr-camera-option { cursor: default; }
+.xr-camera-picker:disabled .xr-camera-option:not(.selected) { opacity: .45; }
+@media (max-width: 900px) { .xr-camera-options { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 640px) { .xr-camera-options { grid-template-columns: 1fr; } }
+.teleoperation-controls { display: grid; grid-template-columns: minmax(180px, .6fr) minmax(240px, 1fr) auto; align-items: end; gap: 14px; }
+.teleoperation-controls label { display: grid; gap: 7px; color: var(--muted); font-size: 11px; }
+.teleoperation-controls select { height: 42px; padding: 0 12px; border-radius: 9px; color: #dce6f2; background: #091522; border: 1px solid var(--panel-border); }
+.teleoperation-actions { display: flex; gap: 8px; }
+.teleoperation-actions .button { white-space: nowrap; }
+.teleoperation-config { min-height: 42px; display: grid; align-content: center; gap: 3px; color: var(--muted); font-size: 10px; }
+.teleoperation-output { max-height: 300px; margin: 20px 0 0; padding: 14px; overflow: auto; border-radius: 10px; color: #b8c8d9; background: #03080f; border: 1px solid var(--panel-border); font: 10px/1.5 monospace; white-space: pre-wrap; }
+.teleoperation-panel > .error-message { margin: 14px 0 0; }

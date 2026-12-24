@@ -7,7 +7,7 @@ const fetchBefore = globalThis.fetch
 let calls = 0
 globalThis.fetch = async () => { calls++; return new Response(binary) }
 try {
-  const { loadRobotGeometry } = await import('../src/services/robotModel.js')
+  const { loadRobotGeometry } = await import('../src/features/monitor/robotModel.js')
   const started = performance.now()
   const [first, second] = await Promise.all([loadRobotGeometry(), loadRobotGeometry()])
   assert.equal(calls, 1, 'Concurrent viewers must share one download')
@@ -27,7 +27,7 @@ try {
     attempts++
     return attempts === 1 ? new Response('', { status: 503 }) : new Response(binary)
   }
-  const retry = await import('../src/services/robotModel.js?retry-test')
+  const retry = await import('../src/features/monitor/robotModel.js?retry-test')
   await assert.rejects(retry.loadRobotGeometry(), /503/)
   const recovered = await retry.loadRobotGeometry()
   assert.equal(attempts, 2, 'Failed downloads must be retriable')

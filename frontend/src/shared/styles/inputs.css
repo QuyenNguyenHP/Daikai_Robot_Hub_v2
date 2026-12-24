@@ -1,0 +1,30 @@
+/* Consistent line icons, independent of OS emoji fonts. */
+.hud-icon { display: inline-block; width: 18px; height: 18px; flex-shrink: 0; vertical-align: middle; }
+.panel-heading h2 > .hud-icon { width: 22px; height: 22px; color: var(--cyan); margin-right: 5px; vertical-align: -4px; }
+.button > .hud-icon { margin-right: 7px; vertical-align: -4px; }
+.dialog-close, .enroll-preview button { display: inline-flex; align-items: center; justify-content: center; }
+.dialog-close .hud-icon, .enroll-preview button .hud-icon { width: 15px; height: 15px; }
+.enroll-photo-icon .hud-icon { width: 34px; height: 34px; color: var(--cyan); }
+.movement-button .hud-icon { width: 23px; height: 23px; }
+.arm-action-button:hover:not(:disabled) .arm-action-icon { border-color: rgba(79,195,247,.5); background: rgba(79,195,247,.1); }
+
+.camera-source-select {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.75rem 0;
+}
+.camera-source-select select {
+  max-width: 100%;
+  padding: 0.55rem 0.75rem;
+  border: 1px solid var(--panel-border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: inherit;
+  font: inherit;
+}
+.camera-source-select select:disabled { opacity: 0.6; }
+
+.marker-mode-select { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+.marker-help { color: var(--muted); font-size: 12px; line-height: 1.6; }
