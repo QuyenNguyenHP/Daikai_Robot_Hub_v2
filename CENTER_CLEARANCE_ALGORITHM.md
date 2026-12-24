@@ -108,7 +108,7 @@ Rejected disparity pixels are assigned `-1` and are excluded from clearance calc
 
 ## 5. Clearance region
 
-The selected region is configured in pixels near the top of `backend/robot_stereo_detection.py`:
+The selected region is configured in pixels near the top of `backend/shared/vision/stereo_detection.py`:
 
 ```python
 CENTER_CLEARANCE_X = 300
@@ -295,8 +295,8 @@ Use the robot only in a controlled, flat area and keep the hardware emergency st
 
 ## Relevant source files
 
-- `backend/robot_stereo_detection.py` — filtering, region selection, reliable-cell calculation, status and visualization
+- `backend/shared/vision/stereo_detection.py` and `backend/shared/vision/depth.py` — filtering, region selection, reliable-cell calculation, status and visualization
 - `backend/r1_yolo_world_stereo/r1_stereo_common.py` — RTP capture, rectification, StereoSGBM and 3D reprojection
-- `backend/robot_auto_walk.py` — movement decision logic
-- `backend/print_center_clearance.py` — standalone terminal clearance monitor
+- `backend/features/robot_navigation/auto_walk.py` — movement decision logic
+- `tools/diagnostics/print_center_clearance.py` — standalone terminal clearance monitor
 

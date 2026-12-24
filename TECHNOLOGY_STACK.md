@@ -36,7 +36,7 @@ The direct frontend packages are declared in [`frontend/package.json`](frontend/
 - **Requests** — calls external HTTP services, including the local Voice AI server.
 - **Python threading** — runs robot camera, battery, speech, and control operations safely in the background.
 
-The direct Python packages are declared in [`requirements.txt`](requirements.txt). The API routes are defined in [`backend/main.py`](backend/main.py).
+The direct Python packages are declared in [`requirements.txt`](requirements.txt). Feature and shared routers are registered in [`backend/core/router.py`](backend/core/router.py).
 
 ## 3. Face Detection and Recognition
 
@@ -49,7 +49,7 @@ The direct Python packages are declared in [`requirements.txt`](requirements.txt
 - **NPZ** — stores enrolled names and compressed face embeddings in `data/embeddings.npz` by default.
 - **JPEG** — encodes live vision frames for browser display.
 
-See [live recognition](backend/vision_faces.py), [photo enrollment](backend/face_enrollment.py), and the [shared embedding store](backend/face_database.py).
+See [live recognition](backend/shared/vision/faces.py), [photo enrollment](backend/features/console/face_enrollment.py), and the [shared embedding store](backend/shared/vision/face_database.py).
 
 ## 4. Unitree R1 Robot Integration
 
@@ -66,9 +66,9 @@ The robot services use environment variables including:
 
 The integration is implemented in:
 
-- [`backend/robot_control.py`](backend/robot_control.py)
-- [`backend/robot_battery.py`](backend/robot_battery.py)
-- [`backend/robot_audio.py`](backend/robot_audio.py)
+- [`backend/shared/control/service.py`](backend/shared/control/service.py)
+- [`backend/shared/telemetry/battery.py`](backend/shared/telemetry/battery.py)
+- [`backend/features/console/audio.py`](backend/features/console/audio.py)
 
 ### Robot speaker streaming
 
@@ -147,12 +147,12 @@ elapsed forward-command seconds. Marker following uses OpenCV ArUco
 `DICT_4X4_50`, ID `0`, and metric depth sampled at the marker to estimate
 distance. The selected follow distance is independent of the marker's
 printed side length. These modes require depth when using RealSense.
-See the [navigation loop](backend/robot_auto_walk.py) and
-[marker detector](backend/robot_marker.py).
+See the [navigation loop](backend/features/robot_navigation/auto_walk.py) and
+[marker detector](backend/shared/vision/marker.py).
 
 ### Robot stereo and YOLO-World
 
-The RTP stereo path uses [the vision service](backend/robot_stereo_detection.py)
+The RTP stereo path uses [the vision service](backend/shared/vision/stereo_detection.py)
 and [its calibration and capture helpers](backend/r1_yolo_world_stereo/).
 
 ```text

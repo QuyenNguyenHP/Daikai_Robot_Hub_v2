@@ -74,7 +74,9 @@ controllers/       editable low-level R1 controller, policies, and handover scri
 The editable R1 controller and firmware/policy handover instructions are in
 [`controllers/unitree_r1/README.md`](controllers/unitree_r1/README.md).
 
-Details for each backend Python file are in [`backend/README.md`](backend/README.md).
+[Bản đồ mã nguồn theo 7 trang và hướng dẫn bảo trì](docs/architecture/OVERVIEW.md)
+
+See the [backend guide](backend/README.md), [frontend guide](frontend/README.md) and [HTTP and WebSocket routes](tests/integration/routes.txt).
 
 ## YOLO-World stereo deployment
 
@@ -217,7 +219,7 @@ The frontend uses a dark, futuristic operations-dashboard style. The visual
 language is restrained rather than decorative: deep navy backgrounds, layered
 translucent panels, fine low-contrast borders, compact telemetry labels, and a
 bright cyan accent for interactive and live states. The complete implementation
-is in [`frontend/src/styles.css`](frontend/src/styles.css).
+is in [`frontend/src/shared/styles/index.css`](frontend/src/shared/styles/index.css).
 
 ### Design foundation
 

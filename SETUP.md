@@ -478,7 +478,7 @@ curl --max-time 15 -i http://127.0.0.1:8010/api/robot/services
 ## Lưu ý trên Orin: giới hạn đọc IMU ở 20 Hz
 
 Robot có thể phát `rt/lowstate` khoảng 1.000 bản tin/giây. Backend chỉ cần
-đọc IMU để hiển thị, nên `IMU_READ_HZ = 20` trong `backend/robot_imu.py`
+đọc IMU để hiển thị, nên `IMU_READ_HZ = 20` trong `backend/shared/telemetry/imu.py`
 giới hạn việc đọc vào Python ở tối đa 20 bản tin/giây. DDS dùng best-effort
 và history một mẫu để luôn lấy mẫu mới nhất, không xử lý hàng đợi bản tin cũ.
 Đây là giới hạn phía backend, không thay đổi tần số phát hay vòng điều khiển robot.
@@ -495,10 +495,10 @@ dữ liệu), rồi kiểm tra lại khi bật camera/AI. WebSocket IMU vẫn g�
 `3104` nghĩa là hết thời gian chờ phản hồi, không xác nhận robot đã từ chối
 lệnh; kiểm tra trạng thái robot trước khi gửi lại lệnh chuyển chế độ.
 
-## XR teleoperation: môi trường riêng cho `robot_teleoperation.py`
+## XR teleoperation: môi trường riêng cho `backend/features/teleoperation/`
 
-`backend/robot_teleoperation.py` là bộ quản lý subprocess được backend gọi qua
-web, không phải script chạy độc lập bằng `python backend/robot_teleoperation.py`.
+`backend/features/teleoperation/service.py` là bộ quản lý subprocess được backend gọi qua
+web, không phải script chạy độc lập bằng `python backend/features/teleoperation/service.py`.
 Nó chạy bản tùy chỉnh `reference_script/teleop_hand_and_arm.py` của dự án,
 nhưng vẫn cần modules và robot assets từ repo Unitree `xr_teleoperate`.
 
