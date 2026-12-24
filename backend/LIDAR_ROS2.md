@@ -90,6 +90,13 @@ navigation mode, a fresh scan, the gate enabled and a map pose younger than
 1 s. Navigation, Auto Walk, Hand Control, Teleoperation and the Development
 handover exclude one another.
 
+Foxy's Regulated Pure Pursuit caps each command at the measured speed (rf2o
+`/odom`) plus `max_linear_accel × 0.1 s`. The R1 does not step at very low
+speeds, so a small acceleration leaves the measured speed at 0 and the command
+stuck at its first step (0.05 m/s with 0.5 m/s²). The acceleration limits in
+`config/nav2.yaml` are therefore high, and the minimum approach and turning
+speeds stay at or above 0.12 m/s. The R1 locomotion controller does the ramping.
+
 ## Using it
 
 1. **Start lidar**. In the local view, forward is up. Put an object in front
