@@ -23,8 +23,8 @@ from collections import deque
 ZERO = (0.0, 0.0, 0.0)
 LEASE_SECONDS = 2.0
 CMD_VEL_MAX_AGE = 0.5
-MAX_LINEAR = 0.3
-MAX_TURN = 0.6
+MAX_LINEAR = 0.5
+MAX_TURN = 1.0
 GOAL_TIMEOUT_SECONDS = 600.0
 TRACE_PERIOD = 0.2
 TRACE_SAMPLES = 3000      # 10 minutes at 5 Hz

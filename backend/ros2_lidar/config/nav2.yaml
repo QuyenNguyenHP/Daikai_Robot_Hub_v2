@@ -82,33 +82,36 @@ controller_server:
       movement_time_allowance: 20.0
     goal_checker:
       plugin: nav2_controller::SimpleGoalChecker
-      xy_goal_tolerance: 0.2
+      xy_goal_tolerance: 0.25
       yaw_goal_tolerance: 0.3
       stateful: true
-    # Conservative limits; the Hub clamps again to 0.3 m/s and 0.6 rad/s.
+    # The R1 ignores small commands: an in-place turn at 0.5 rad/s left the IMU
+    # yaw rate at ~0 (navigation trace, 2026-12-24) while Auto Walk turns at
+    # 1.0 rad/s. So the speeds are 0.4 m/s (also the minimum) and 0.9 rad/s.
+    # The Hub clamps again to the page limits (at most 0.5 m/s and 1.0 rad/s).
     # Foxy RPP caps each new command at measured speed (rf2o /odom) + accel * 0.1 s.
     # The R1 does not step below ~0.1 m/s, so a small accel keeps the measured
     # speed at 0 and the command stuck at that first step (0.05 m/s with 0.5).
     # The accel limits are therefore high: the R1 locomotion controller ramps.
     FollowPath:
       plugin: nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController
-      desired_linear_vel: 0.25
+      desired_linear_vel: 0.4
       max_linear_accel: 2.5
       max_linear_decel: 2.5
       lookahead_dist: 0.6
       min_lookahead_dist: 0.3
       max_lookahead_dist: 0.9
       lookahead_time: 1.5
-      rotate_to_heading_angular_vel: 0.5
+      rotate_to_heading_angular_vel: 0.9
       transform_tolerance: 0.3
       use_velocity_scaled_lookahead_dist: false
-      min_approach_linear_velocity: 0.12
+      min_approach_linear_velocity: 0.4
       use_approach_linear_velocity_scaling: true
       max_allowed_time_to_collision: 1.0
       use_regulated_linear_velocity_scaling: true
       use_cost_regulated_linear_velocity_scaling: false
       regulated_linear_scaling_min_radius: 0.9
-      regulated_linear_scaling_min_speed: 0.15
+      regulated_linear_scaling_min_speed: 0.4
       use_rotate_to_heading: true
       rotate_to_heading_min_angle: 0.785
       max_angular_accel: 5.0

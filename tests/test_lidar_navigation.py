@@ -265,7 +265,7 @@ class StreamGateTests(unittest.TestCase):
 class NavigationTests(unittest.TestCase):
     def test_cmd_vel_is_clamped_and_stale_is_zero(self):
         fresh = {'cmd_vel': {'vx': 0.9, 'vy': 0.4, 'wz': -2.0, 'age_s': 0.1}}
-        self.assertEqual(command_from(fresh)[0], (0.3, 0.0, -0.6))
+        self.assertEqual(command_from(fresh)[0], (0.5, 0.0, -1.0))
         stale = {'cmd_vel': {'vx': 0.2, 'vy': 0.0, 'wz': 0.0, 'age_s': 0.8}}
         self.assertEqual(command_from(stale)[0], ZERO)
         self.assertEqual(command_from({'cmd_vel': {'vx': float('nan'), 'wz': 0, 'age_s': 0}})[0], ZERO)

@@ -118,7 +118,8 @@ The **Map editor & keep-out zones** panel on the Lidar page opens a saved map
 - the goal is active in Nav2 (SUCCEEDED, ABORTED or PREEMPTED ends the session),
 - the session is younger than 10 minutes.
 
-Velocity is clamped to 0.3 m/s and 0.6 rad/s, with no lateral motion. When a
+Velocity is clamped to the page limits (default 0.4 m/s and 0.9 rad/s, at most
+0.5 m/s and 1.0 rad/s), with no lateral motion. When a
 session ends without reaching the goal, the goal is cancelled. Start requires
 navigation mode, a fresh scan, the gate enabled and a map pose younger than
 1 s. Navigation, Auto Walk, Hand Control, Teleoperation and the Development
@@ -136,7 +137,10 @@ Foxy's Regulated Pure Pursuit caps each command at the measured speed (rf2o
 speeds, so a small acceleration leaves the measured speed at 0 and the command
 stuck at its first step (0.05 m/s with 0.5 m/s²). The acceleration limits in
 `config/nav2.yaml` are therefore high, and the minimum approach and turning
-speeds stay at or above 0.12 m/s. The R1 locomotion controller does the ramping.
+speeds are 0.4 m/s. The R1 also ignores small commands: in a trace, an in-place
+turn at 0.5 rad/s left the IMU yaw rate near 0. Nav2 therefore drives at
+0.4 m/s (also the minimum) and turns in place at 0.9 rad/s. The R1 locomotion
+controller does the ramping.
 
 ## Using it
 

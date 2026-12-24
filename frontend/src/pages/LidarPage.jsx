@@ -189,7 +189,7 @@ export function LidarPage() {
   const [tool, setTool] = useState(null)
   const [pendingGoal, setPendingGoal] = useState(null)
   const [gateDraft, setGateDraft] = useState(null)
-  const [speeds, setSpeeds] = useState({ max_linear: 0.25, max_turn: 0.5 })
+  const [speeds, setSpeeds] = useState({ max_linear: 0.4, max_turn: 0.9 })
   const token = useRef(null)
   const statusAt = useRef(0)
   const mounted = useRef(false)
@@ -430,8 +430,8 @@ export function LidarPage() {
           {localization?.state === 'failed' && <p className="error-message">{localization.auto ? 'Automatic localization' : 'Auto localize'} did not set a pose: {localization.reason}</p>}
           {localization?.state === 'ok' && <p className="mode-detail">{localization.auto ? 'Localized automatically' : 'Localized'} at x {localization.x.toFixed(2)} m, y {localization.y.toFixed(2)} m, heading {(localization.yaw * 180 / Math.PI).toFixed(0)}° · {Math.round(localization.inliers * 100)}% of scan points on walls (mean {(localization.mean_m * 100).toFixed(1)} cm). Check that the red scan lines up with the walls.</p>}
           <div className="ros2-gesture-settings">
-            <label>Max speed (m/s)<input type="number" min="0.05" max="0.3" step="0.05" value={speeds.max_linear} disabled={motion?.running} onChange={(e) => setSpeeds({ ...speeds, max_linear: Number(e.target.value) })} /></label>
-            <label>Max turn (rad/s)<input type="number" min="0.1" max="0.6" step="0.05" value={speeds.max_turn} disabled={motion?.running} onChange={(e) => setSpeeds({ ...speeds, max_turn: Number(e.target.value) })} /></label>
+            <label>Max speed (m/s)<input type="number" min="0.05" max="0.5" step="0.05" value={speeds.max_linear} disabled={motion?.running} onChange={(e) => setSpeeds({ ...speeds, max_linear: Number(e.target.value) })} /></label>
+            <label>Max turn (rad/s)<input type="number" min="0.1" max="1.0" step="0.05" value={speeds.max_turn} disabled={motion?.running} onChange={(e) => setSpeeds({ ...speeds, max_turn: Number(e.target.value) })} /></label>
           </div>
           {pendingGoal && <p className="mode-detail">Goal: x {pendingGoal.x.toFixed(2)} m, y {pendingGoal.y.toFixed(2)} m, heading {(pendingGoal.yaw * 180 / Math.PI).toFixed(0)}°</p>}
           <div className="ros2-controls">
