@@ -1145,6 +1145,7 @@ class LidarModeRequest(BaseModel):
     initial_x: float = Field(default=0.0, ge=-500, le=500)
     initial_y: float = Field(default=0.0, ge=-500, le=500)
     initial_yaw: float = Field(default=0.0, ge=-7, le=7)
+    auto_localize: bool = True
 
 
 class LidarMapSaveRequest(BaseModel):
@@ -1227,7 +1228,8 @@ def set_lidar_mode(request: Request, payload: LidarModeRequest):
         raise HTTPException(status_code=409, detail='Stop the navigation session before changing mode.')
     try:
         ros2_lidar(request).set_mode(payload.mode, payload.map_name,
-                                     (payload.initial_x, payload.initial_y, payload.initial_yaw))
+                                     (payload.initial_x, payload.initial_y, payload.initial_yaw),
+                                     auto_localize=payload.auto_localize)
         return lidar_payload(request.app.state)
     except Ros2LidarError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -1295,6 +1297,8 @@ def start_navigation(request: Request, payload: NavigationGoalRequest):
             switcher = getattr(state.robot_development, 'switcher', None)
             if switcher is not None and (switcher.process is not None or switcher.return_pending):
                 raise NavigationError('Return Development control to firmware first.')
+            if state.ros2_lidar.localizing():
+                raise NavigationError('Wait for localization on the map to finish.')
             # Live FSM, limits and the lidar gate are checked again in stream_velocity.
             return state.robot_navigation.start(payload.x, payload.y, payload.yaw,
                                                 max_linear=payload.max_linear, max_turn=payload.max_turn)

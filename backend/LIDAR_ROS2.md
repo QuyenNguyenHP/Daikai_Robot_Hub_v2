@@ -102,9 +102,12 @@ handover exclude one another.
 2. **Start mapping**, then walk the robot slowly through the area with the
    Console or the remote. Then enter a name and press **Save map**.
 3. **Navigate on map**. amcl starts at the map origin, which is where mapping
-   began, facing the same way. If the robot stands elsewhere or faces another
-   way, press **Auto localize** (or **Set initial pose**: click, drag for
-   heading) and check that the red scan matches the walls. amcl cannot
+   began, facing the same way. The backend then localizes once on its own:
+   as soon as amcl reports a pose (up to 60 s) it runs Auto localize. It
+   does not retry; if the fit is poor it shows the reason. Goals are refused
+   while this runs. If the red scan still does not match the walls, press
+   **Auto localize** again (or **Set initial pose**: click, drag for
+   heading). amcl cannot
    recover from a large heading error on its own; a wrong pose makes the scan
    look like obstacles across the room and the planner fails. Nav2 needs a few
    seconds to activate.
@@ -112,6 +115,12 @@ handover exclude one another.
    **Stop navigation**, or leaving the page, stops the robot.
 
 ## Auto localize
+
+It runs once automatically after each **Navigate on map** (pass
+`auto_localize: false` to `/api/robot/lidar/mode` to skip it), and on demand
+with the button. A mode change or Stop lidar while it waits cancels it, so a
+pose found on one map is never applied to another. The state is in the
+status as `localization` (`waiting`, `running`, `ok` or `failed`).
 
 [scan_matching.py](scan_matching.py) finds the robot pose on the active map
 from the newest scan. It builds a distance-to-wall field, then scores every

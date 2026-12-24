@@ -126,6 +126,78 @@ class ServiceGateTests(unittest.TestCase):
             self.assertEqual(len(service.self_filter_box()), 3)
 
 
+class AutoLocalizeOnLoadTests(unittest.TestCase):
+    """Loading a map localizes once, as soon as amcl reports a pose."""
+
+    def service(self):
+        maps = tempfile.mkdtemp()
+        (Path(maps) / 'room.yaml').write_text('image: room.pgm\n')
+        service = Ros2LidarService(maps_directory=maps)
+        service._directory = tempfile.TemporaryDirectory()
+        self.addCleanup(service._directory.cleanup)
+        for name in ('requests', 'acks'):
+            (Path(service._directory.name) / name).mkdir()
+        service._alive = lambda name: True
+        service._request = Mock(return_value={'ok': True})
+        service._launch = Mock()
+        service._match_and_set = Mock(return_value={'x': 1.0, 'y': -0.5, 'yaw': 3.0, 'ok': True,
+                                                    'mean_m': 0.05, 'inliers': 0.9})
+        return service
+
+    def amcl_ready(self, service):
+        directory = Path(service._directory.name)
+        (directory / 'scan.json').write_text(json.dumps({'received_at': time.monotonic(), 'points': [[1, 0]]}))
+        (directory / 'pose.json').write_text(json.dumps({'x': 0, 'y': 0, 'yaw': 0, 'updated_at': time.monotonic()}))
+
+    def wait_for(self, predicate, timeout=3.0):
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline and not predicate():
+            time.sleep(0.02)
+        return predicate()
+
+    def test_loading_a_map_localizes_once_when_amcl_is_ready(self):
+        service = self.service()
+        service.set_mode('navigation', 'room')
+        self.assertEqual(service.status()['localization']['state'], 'waiting')
+        self.assertTrue(service.localizing())
+        time.sleep(0.4)
+        service._match_and_set.assert_not_called()  # no pose from amcl yet
+        self.amcl_ready(service)
+        self.assertTrue(self.wait_for(lambda: (service._localization or {}).get('state') == 'ok'))
+        self.assertEqual(service._match_and_set.call_count, 1)
+        state = service.status()['localization']
+        self.assertTrue(state['auto'])
+        self.assertEqual((state['x'], state['map_name']), (1.0, 'room'))
+        self.assertFalse(service.localizing())
+
+    def test_poor_fit_is_reported_without_retry(self):
+        service = self.service()
+        service._match_and_set.side_effect = Ros2LidarError('Scan does not fit the map well enough.')
+        service.set_mode('navigation', 'room')
+        self.amcl_ready(service)
+        self.assertTrue(self.wait_for(lambda: (service._localization or {}).get('state') == 'failed'))
+        time.sleep(0.4)
+        self.assertEqual(service._match_and_set.call_count, 1)
+        self.assertIn('fit', service.status()['localization']['reason'])
+
+    def test_mode_change_before_amcl_is_ready_skips_localization(self):
+        service = self.service()
+        service.set_mode('navigation', 'room')
+        service.set_mode('off')
+        self.amcl_ready(service)
+        time.sleep(0.5)
+        service._match_and_set.assert_not_called()
+        self.assertIsNone(service.status()['localization'])
+
+    def test_auto_localize_can_be_turned_off(self):
+        service = self.service()
+        service.set_mode('navigation', 'room', auto_localize=False)
+        self.amcl_ready(service)
+        time.sleep(0.4)
+        service._match_and_set.assert_not_called()
+        self.assertIsNone(service.status()['localization'])
+
+
 class MountTests(unittest.TestCase):
     def test_default_yaw_turns_lidar_right_side_into_robot_front(self):
         import math
