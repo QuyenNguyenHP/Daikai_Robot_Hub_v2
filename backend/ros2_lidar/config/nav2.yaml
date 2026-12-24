@@ -92,12 +92,15 @@ controller_server:
     # Foxy RPP caps each new command at measured speed (rf2o /odom) + accel * 0.1 s.
     # The R1 does not step below ~0.1 m/s, so a small accel keeps the measured
     # speed at 0 and the command stuck at that first step (0.05 m/s with 0.5).
-    # The accel limits are therefore high: the R1 locomotion controller ramps.
+    # The accel limits are therefore high enough (1.0 m/s and 2.0 rad/s per
+    # 0.1 s step) that Nav2 outputs the set speeds from standstill. With 2.5 and
+    # 5.0 the output hovered at 0.25 m/s and 0.5 rad/s (trace, 2026-12-24).
+    # The Hub's stream still ramps (0.6 m/s^2, 1.5 rad/s^2) and clamps.
     FollowPath:
       plugin: nav2_regulated_pure_pursuit_controller::RegulatedPurePursuitController
       desired_linear_vel: 0.4
-      max_linear_accel: 2.5
-      max_linear_decel: 2.5
+      max_linear_accel: 10.0
+      max_linear_decel: 10.0
       lookahead_dist: 0.6
       min_lookahead_dist: 0.3
       max_lookahead_dist: 0.9
@@ -114,7 +117,7 @@ controller_server:
       regulated_linear_scaling_min_speed: 0.4
       use_rotate_to_heading: true
       rotate_to_heading_min_angle: 0.785
-      max_angular_accel: 5.0
+      max_angular_accel: 20.0
       allow_reversing: false
 
 controller_server_rclcpp_node:

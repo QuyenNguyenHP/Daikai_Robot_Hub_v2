@@ -135,7 +135,7 @@ did not follow the command.
 Foxy's Regulated Pure Pursuit caps each command at the measured speed (rf2o
 `/odom`) plus `max_linear_accel × 0.1 s`. The R1 does not step at very low
 speeds, so a small acceleration leaves the measured speed at 0 and the command
-stuck at its first step (0.05 m/s with 0.5 m/s²). The acceleration limits in
+stuck at its first step (0.05 m/s with 0.5 m/s²; around 0.25 m/s with 2.5 m/s²). The acceleration limits in
 `config/nav2.yaml` are therefore high, and the minimum approach and turning
 speeds are 0.4 m/s. The R1 also ignores small commands: in a trace, an in-place
 turn at 0.5 rad/s left the IMU yaw rate near 0. Nav2 therefore drives at
