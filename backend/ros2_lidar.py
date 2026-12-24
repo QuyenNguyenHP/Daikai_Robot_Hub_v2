@@ -38,6 +38,21 @@ ZONE_POSE_MAX_AGE_S = 1.0
 LIDAR_YAW_DEFAULT = math.pi / 2
 # Self-filter box margin beyond the gate footprint (metres).
 SELF_FILTER_MARGIN = 0.03
+# ros2 launch reports a node that crashed; SIGINT/SIGTERM exits are normal stops.
+NODE_DIED = re.compile(r'\[ERROR\] \[([\w.-]+)\]: process has died \[pid (\d+), exit code (-?\d+)')
+NORMAL_EXIT_CODES = {0, -2, -15, 130, 143}
+CORE_LIMIT_BYTES = 1 << 30
+
+
+def allow_core_dumps():
+    """preexec_fn: let crashing ROS nodes write a core file (kernel core_pattern) for gdb."""
+    import resource
+    try:
+        _, hard = resource.getrlimit(resource.RLIMIT_CORE)
+        limit = CORE_LIMIT_BYTES if hard == resource.RLIM_INFINITY else min(CORE_LIMIT_BYTES, hard)
+        resource.setrlimit(resource.RLIMIT_CORE, (limit, hard))
+    except (ValueError, OSError):
+        pass
 
 
 class Ros2LidarError(RuntimeError):
@@ -83,6 +98,7 @@ class Ros2LidarService:
         self._gate_settings = dict(lidar_gate.DEFAULT_SETTINGS)
         self._last_gate = None
         self._zones = []          # keep-out zones of the active navigation map (gate lock)
+        self._node_crash = None   # first ROS node of the SLAM/Nav2 launch that crashed
         self._cache = {}
         self.python = os.getenv('R1_ROS_PYTHON', '/usr/bin/python3')
         self.workspace = Path(os.path.expanduser(os.getenv('R1_LIDAR_WS', '~/ros2_lidar_ws'))) / 'install'
@@ -123,12 +139,18 @@ class Ros2LidarService:
         process = self._launcher.submit(
             subprocess.Popen, guarded, env=self._environment(), cwd=str(REPOSITORY),
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, start_new_session=True, text=True,
+            preexec_fn=allow_core_dumps if name == 'slam' else None,
         ).result()
         self._processes[name] = process
 
         def output():
             for line in process.stdout:
                 self._logs.append('%s: %s' % (name, line.rstrip()[:600]))
+                died = NODE_DIED.search(line) if name == 'slam' else None
+                if died and int(died.group(3)) not in NORMAL_EXIT_CODES and self._processes.get(name) is process:
+                    if self._node_crash is None:
+                        self._node_crash = {'node': died.group(1), 'pid': int(died.group(2)),
+                                            'exit_code': int(died.group(3)), 'at': time.time()}
             process.stdout.close()
         threading.Thread(target=output, name='lidar-%s-log' % name, daemon=True).start()
 
@@ -318,6 +340,7 @@ class Ros2LidarService:
                 if not map_yaml.is_file():
                     raise Ros2LidarError('Map not found: %s' % map_name)
             self._terminate('slam')
+            self._node_crash = None
             self._mode_serial += 1
             self._localization = None
             # Forget the previous mode's map, goal and plan before the next one starts.
@@ -398,6 +421,7 @@ class Ros2LidarService:
         with self._lock:
             self._mode_serial += 1
             self._localization = None
+            self._node_crash = None
             with self._gate_lock:
                 self._armed = False
                 self._last_gate = None
@@ -655,7 +679,7 @@ class Ros2LidarService:
     def navigation_active(self):
         """Lock-free check for the 20 Hz navigation loop."""
         return (self._mode == 'navigation' and self._alive('driver') and self._alive('worker')
-                and self._alive('slam'))
+                and self._alive('slam') and self._node_crash is None)
 
     def navigation(self):
         nav = self._read_json('nav.json')
@@ -673,6 +697,11 @@ class Ros2LidarService:
             for name, process in self._processes.items():
                 if process.poll() is not None:
                     error = '%s exited (%s). Check the lidar log below.' % (name, process.returncode)
+            crash = dict(self._node_crash) if self._node_crash else None
+            if crash and not error:
+                error = ('ROS node %s crashed (exit code %d); the robot pose is no longer updated. '
+                         'Press %s again.' % (crash['node'], crash['exit_code'],
+                                              'Navigate on map' if self._mode == 'navigation' else 'Start mapping'))
             mode, map_name = self._mode, self._map_name
             logs = list(self._logs)
             localization = dict(self._localization) if self._localization else None
@@ -703,6 +732,7 @@ class Ros2LidarService:
             'navigation': self.navigation(),
             'localization': localization,
             'zones': zones,
+            'node_crash': crash,
             'error': error, 'output': logs[-25:],
         }
         if include_points and scan is not None:

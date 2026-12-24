@@ -43,6 +43,15 @@ The saved maps are written by the worker from `/map` in the `map_server`
 format (PGM + YAML) to `data/maps/`. `nav2_map_server` loads them. Maps are
 site data saved on the robot, so they are not tracked in git.
 
+**Node crashes.** If a node of the SLAM/Nav2 launch dies with an abnormal exit
+code, for example amcl with -11 (segfault), the page shows the error, the
+navigation session ends and the goal is cancelled. Press Navigate on map again.
+The launch may write a core file (up to 1 GiB, at the kernel `core_pattern`,
+`/tmp/core.%e.%p` on the Orin), for a backtrace:
+`gdb /opt/ros/foxy/lib/nav2_amcl/amcl /tmp/core.amcl.<pid> -batch -ex bt`.
+On 2026-12-24, amcl segfaulted three times, each soon after in-place turns at
+0.9 rad/s and 0.4 m/s started. It never did at the earlier low speeds.
+
 **Behaviour tree.** [navigate_no_spin.xml](ros2_lidar/config/navigate_no_spin.xml)
 replans at 1 Hz. Its recovery only clears costmaps and waits. There is no
 autonomous Spin or BackUp. After 4 failed recoveries, or 20 s without

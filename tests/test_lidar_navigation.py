@@ -201,6 +201,36 @@ class AutoLocalizeOnLoadTests(unittest.TestCase):
         self.assertIsNone(service.status()['localization'])
 
 
+class NodeCrashTests(unittest.TestCase):
+    """A crashed Nav2 node (e.g. amcl segfault) is reported and ends navigation."""
+
+    def run_launch(self, line):
+        import sys
+        service = Ros2LidarService(maps_directory=tempfile.mkdtemp())
+        service.python = sys.executable
+        service._environment = lambda: None
+        service._launch('slam', [sys.executable, '-c', 'import time; print(%r, flush=True); time.sleep(2)' % line])
+        self.addCleanup(service._terminate, 'slam')
+        deadline = time.monotonic() + 3
+        while time.monotonic() < deadline and not any(line[:20] in l for l in service._logs):
+            time.sleep(0.02)
+        service._mode = 'navigation'
+        service._alive = lambda name: True
+        return service
+
+    def test_segfault_is_reported_and_stops_navigation(self):
+        service = self.run_launch('[ERROR] [amcl-3]: process has died [pid 16229, exit code -11, cmd amcl]')
+        self.assertEqual(service._node_crash['node'], 'amcl-3')
+        self.assertEqual(service._node_crash['exit_code'], -11)
+        self.assertFalse(service.navigation_active())
+        self.assertIn('amcl-3 crashed', service.status()['error'])
+
+    def test_normal_stop_is_not_a_crash(self):
+        service = self.run_launch('[ERROR] [amcl-3]: process has died [pid 16229, exit code -2, cmd amcl]')
+        self.assertIsNone(service._node_crash)
+        self.assertTrue(service.navigation_active())
+
+
 class MountTests(unittest.TestCase):
     def test_default_yaw_turns_lidar_right_side_into_robot_front(self):
         import math
