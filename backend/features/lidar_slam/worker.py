@@ -25,7 +25,8 @@ import numpy as np
 import rclpy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
-from nav2_msgs.action import NavigateToPose
+from geometry_msgs.msg import PoseStamped
+from nav2_msgs.action import FollowPath, NavigateToPose
 from nav2_msgs.srv import LoadMap
 from nav_msgs.msg import OccupancyGrid
 from nav_msgs.msg import Path as NavPath
@@ -38,6 +39,8 @@ from sensor_msgs.msg import LaserScan
 from tf2_ros.buffer import Buffer
 from tf2_ros.transform_listener import TransformListener
 
+from backend.features.lidar_slam.path_follower import PathFollower
+
 SENSOR_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST)
 FILTERED_QOS = QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST)
 MAP_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST,
@@ -46,6 +49,14 @@ STATUS_NAMES = {GoalStatus.STATUS_UNKNOWN: 'UNKNOWN', GoalStatus.STATUS_ACCEPTED
                 GoalStatus.STATUS_EXECUTING: 'ACTIVE', GoalStatus.STATUS_CANCELING: 'PREEMPTING',
                 GoalStatus.STATUS_SUCCEEDED: 'SUCCEEDED', GoalStatus.STATUS_CANCELED: 'PREEMPTED',
                 GoalStatus.STATUS_ABORTED: 'ABORTED'}
+
+
+# A drawn path is sent again when map -> odom moved this much since the last send,
+# except near its end, where Nav2 is already settling on the goal.
+PATH_UPDATE_M = 0.05
+PATH_UPDATE_RAD = math.radians(2)
+PATH_UPDATE_PERIOD_S = 1.0
+PATH_UPDATE_END_M = 0.7
 
 
 def atomic_write(path, data, binary=False):
@@ -116,6 +127,9 @@ class LidarBridge(Node):
         self.nav = {'state': 'IDLE', 'goal': None, 'plan': [], 'cmd_vel': None, 'status_text': ''}
         self.goal_handle = None
         self.goal_serial = 0
+        self.follower = None            # drawn path in progress
+        self.path_poses = []
+        self.path_sent = None           # (time, map -> odom) of the last send
         self.scan_count = 0
         self.rate_started = time.monotonic()
         self.scan_hz = 0.0
@@ -123,6 +137,7 @@ class LidarBridge(Node):
         self.filtered = self.create_publisher(LaserScan, '/scan_filtered', FILTERED_QOS)
         self.initial = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 1)
         self.navigator = ActionClient(self, NavigateToPose, 'navigate_to_pose')
+        self.path_client = ActionClient(self, FollowPath, 'follow_path')
         self.nav_map_loader = self.create_client(LoadMap, '/nav_map_server/load_map')
         self.create_subscription(LaserScan, '/scan', self.on_scan, SENSOR_QOS)
         self.create_subscription(OccupancyGrid, '/map', self.on_map, MAP_QOS)
@@ -227,8 +242,60 @@ class LidarBridge(Node):
                 'version': self.map_version, 'width': grid.info.width, 'height': grid.info.height,
                 'resolution': grid.info.resolution, 'origin_x': origin.position.x,
                 'origin_y': origin.position.y, 'origin_yaw': yaw_of(origin.orientation), 'updated_at': now})
+        self.update_path(now)
         self.handle_requests()
         atomic_json(self.directory / 'worker.json', {'updated_at': now, 'pid': os.getpid()})
+
+    # --- drawn path -------------------------------------------------------------
+    def map_to_odom(self):
+        transform = self.tf.lookup_transform('map', 'odom', Time()).transform
+        return transform.translation.x, transform.translation.y, yaw_of(transform.rotation)
+
+    def send_path(self):
+        goal = FollowPath.Goal()
+        goal.controller_id = 'FollowPath'
+        goal.path.header.frame_id = 'map'
+        goal.path.header.stamp = self.get_clock().now().to_msg()
+        for x, y, yaw in self.path_poses:
+            pose = PoseStamped()
+            pose.header = goal.path.header
+            self.pose_message({'x': x, 'y': y, 'yaw': yaw}, pose.pose)
+            goal.path.poses.append(pose)
+        self.path_sent = (time.monotonic(), self.map_to_odom())
+        return self.path_client.send_goal_async(goal)
+
+    def path_report(self, follower, state, text):
+        if follower is self.follower:
+            self.nav.update(state=state, status_text=text)
+            self.write_nav()
+
+    def update_path(self, now):
+        if self.follower is None or not self.follower.active or self.follower.handle is None:
+            return
+        sent_at, old = self.path_sent
+        if now - sent_at < PATH_UPDATE_PERIOD_S:
+            return
+        try:
+            new = self.map_to_odom()
+            robot = self.tf.lookup_transform('map', 'base_link', Time()).transform.translation
+        except Exception:      # no transform now; the controller has its own check
+            return
+        end = self.path_poses[-1]
+        # Measured at the robot, so a rotation about a far-away origin is not overstated.
+        def seen_from(transform, x, y):
+            tx, ty, yaw = transform
+            c, s = math.cos(yaw), math.sin(yaw)
+            return c * (x - tx) + s * (y - ty), -s * (x - tx) + c * (y - ty)
+        moved = math.dist(seen_from(new, robot.x, robot.y), seen_from(old, robot.x, robot.y))
+        turned = abs(math.atan2(math.sin(new[2] - old[2]), math.cos(new[2] - old[2])))
+        if (math.hypot(end[0] - robot.x, end[1] - robot.y) > PATH_UPDATE_END_M
+                and (moved > PATH_UPDATE_M or turned > PATH_UPDATE_RAD)):
+            self.follower.submit()
+
+    def end_path(self):
+        follower, self.follower = self.follower, None
+        if follower is not None and follower.active:
+            follower.cancel()
 
     # --- navigation ------------------------------------------------------------
     def goal_response(self, future, serial):
@@ -283,6 +350,7 @@ class LidarBridge(Node):
             goal.pose.header.frame_id = 'map'
             goal.pose.header.stamp = self.get_clock().now().to_msg()
             self.pose_message(request, goal.pose.pose)
+            self.end_path()
             self.goal_serial += 1
             serial = self.goal_serial
             self.goal_handle = None
@@ -291,7 +359,25 @@ class LidarBridge(Node):
             self.write_nav()
             self.navigator.send_goal_async(goal).add_done_callback(lambda f: self.goal_response(f, serial))
             return None
+        if kind == 'path':
+            if not self.path_client.server_is_ready():
+                raise RuntimeError('Nav2 is not ready yet; wait for navigation to finish starting.')
+            poses = [[float(v) for v in pose] for pose in request['poses']]
+            self.map_to_odom()              # raises before anything is sent if there is no localization
+            self.end_path()
+            self.goal_serial += 1           # ignore late answers of an earlier goal
+            self.goal_handle = None
+            self.path_poses = poses
+            follower = PathFollower(self.send_path, lambda state, text: self.path_report(follower, state, text),
+                                    lambda status: STATUS_NAMES.get(status, str(status)))
+            self.follower = follower
+            self.nav.update(state='PENDING', goal=poses[-1], status_text='', cmd_vel=None,
+                            plan=[pose[:2] for pose in poses[::5] + poses[-1:]])
+            self.write_nav()
+            follower.submit()
+            return None
         if kind == 'cancel':
+            self.end_path()
             self.goal_serial += 1           # ignore late responses of the cancelled goal
             if self.goal_handle is not None:
                 self.goal_handle.cancel_goal_async()
@@ -324,6 +410,7 @@ class LidarBridge(Node):
             future.add_done_callback(self.nav_map_loaded)
             return None
         if kind == 'reset_navigation':
+            self.end_path()
             self.goal_serial += 1
             self.goal_handle = None
             self.grid = None

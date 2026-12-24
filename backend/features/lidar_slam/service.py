@@ -25,7 +25,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from backend.core.paths import PROJECT_ROOT as REPOSITORY
-from backend.features.lidar_slam import keepout, lidar_gate, map_files
+from backend.features.lidar_slam import drawn_path, keepout, lidar_gate, map_files
 from backend.infrastructure.ros2.runtime import ros_environment, ros_prefix
 
 LAUNCH_DIRECTORY = Path(__file__).resolve().parent / 'launch'
@@ -382,13 +382,30 @@ class Ros2LidarService:
             return self.status()
 
     AUTO_LOCALIZE_WAIT_S = 60.0
+    STOP_SETTLE_S = 2.0      # the R1 still coasts and steps after the final zero command
 
-    def _auto_localize_when_ready(self, serial):
-        """Localize once after a map is loaded, as soon as amcl publishes a pose.
+    def localize_after_stop(self):
+        """Localize once after a reached goal or Stop navigation. Returns at once; never moves the robot.
+
+        The state is 'waiting' from here on, so a new goal is refused until the
+        pose is settled.
+        """
+        with self._lock:
+            if self._mode != 'navigation' or self.localizing():
+                return
+            serial = self._mode_serial
+            self._localization = {'state': 'waiting', 'auto': True, 'after_stop': True,
+                                  'serial': serial, 'map_name': self._map_name}
+        threading.Thread(target=self._auto_localize_when_ready, args=(serial, self.STOP_SETTLE_S),
+                         name='lidar-stop-localize', daemon=True).start()
+
+    def _auto_localize_when_ready(self, serial, settle=0.0):
+        """Localize once after a map is loaded or navigation ends, when amcl has a pose.
 
         No retry: a poor or ambiguous fit is reported and the pose is left to
         the user (Auto localize button or Set initial pose).
         """
+        time.sleep(settle)
         deadline = time.monotonic() + self.AUTO_LOCALIZE_WAIT_S
         while True:
             if self._mode_serial != serial:
@@ -615,6 +632,38 @@ class Ros2LidarService:
         if self.goal_in_zone(x, y, yaw):
             raise Ros2LidarError('The goal is inside a keep-out zone; pick another goal.')
         return self._request('goal', x=float(x), y=float(y), yaw=float(yaw))
+
+    def plan_path(self, points, yaw=None):
+        """Checked path from the robot through the drawn points. Sends nothing.
+
+        Raises drawn_path.PathError when the path is refused.
+        """
+        with self._lock:
+            if self._mode != 'navigation' or not self._map_name:
+                raise Ros2LidarError('Select a saved map and start navigation first.')
+            map_yaml = self.map_path(self._map_name)
+        with self._gate_lock:
+            zones = list(self._zones)
+            settings = dict(self._gate_settings)
+        pose = self.map_pose(1.0)
+        if pose is None:
+            raise Ros2LidarError('Robot pose on the map is not available yet. Set the initial pose.')
+        try:
+            data = map_files.read_map(map_yaml)
+        except (OSError, ValueError) as exc:
+            raise Ros2LidarError('Map %s is unreadable: %s' % (map_yaml.stem, exc)) from exc
+        if abs(data['origin'][2]) > 1e-6:
+            raise Ros2LidarError('Drawn paths need a map without a rotated origin.')
+        place = (data['resolution'], data['origin'][0], data['origin'][1])
+        pixels = keepout.compose(data['pixels'], *place, zones)
+        return drawn_path.build((pose['x'], pose['y']), points, yaw, pixels, *place,
+                                drawn_path.body_clearance(settings))
+
+    def send_path(self, points, yaw=None):
+        """Plan again from the current pose and hand the path to Nav2's controller."""
+        path = self.plan_path(points, yaw)
+        self._request('path', poses=path['poses'])
+        return path
 
     def cancel_goal(self):
         if self._directory is None or not self._alive('worker'):

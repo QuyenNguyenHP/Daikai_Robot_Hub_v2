@@ -61,5 +61,21 @@ class NavigationGoalRequest(PoseRequest):
     max_turn: float = Field(default=0.9, gt=0, le=1.0)
 
 
+class PathPoint(BaseModel):
+    x: float = Field(ge=-500, le=500)
+    y: float = Field(ge=-500, le=500)
+
+
+class NavigationPathCheckRequest(BaseModel):
+    points: List[PathPoint] = Field(min_length=1, max_length=50)
+    # None: keep the direction in which the robot arrives.
+    yaw: _typing38.Optional[float] = Field(default=None, ge=-7, le=7)
+
+
+class NavigationPathRequest(NavigationPathCheckRequest):
+    max_linear: float = Field(default=0.4, gt=0, le=0.5)
+    max_turn: float = Field(default=0.9, gt=0, le=1.0)
+
+
 class NavigationHeartbeatRequest(BaseModel):
     lease_token: str = Field(min_length=16, max_length=100)

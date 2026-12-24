@@ -10,7 +10,9 @@ A failure or unknown outcome ends the session with a zero command; nothing is
 retried automatically.
 
 Each session keeps a read-only trace (5 Hz): Nav2's command, the command after
-the gate, the Nav2 state, the lidar map pose and the robot IMU yaw/yaw rate.
+the page limits, the gate result, the velocity last sent to the robot (after the
+gate and acceleration limit), the Nav2 state, the lidar map pose, the robot IMU
+yaw/yaw rate and its tilt (roll, pitch in degrees; roll, pitch rate in rad/s).
 Comparing the IMU with the lidar pose shows whether the robot did not move or
 the localization did not follow it. Recording never changes the commands.
 """
@@ -19,6 +21,8 @@ import secrets
 import threading
 import time
 from collections import deque
+
+from backend.features.lidar_slam.drawn_path import PathError
 
 ZERO = (0.0, 0.0, 0.0)
 LEASE_SECONDS = 2.0
@@ -52,7 +56,13 @@ def command_from(navigation, *, now_age_limit=CMD_VEL_MAX_AGE, max_linear=MAX_LI
     if not all(math.isfinite(v) for v in (age, vx, wz)) or not 0 <= age <= now_age_limit:
         return ZERO, 'Stopped: move_base velocity stale'
     # Lateral velocity is not used: the planner is configured non-holonomic.
-    return (clamp(vx, max_linear), 0.0, clamp(wz, max_turn)), 'Following plan'
+    vx, wz = clamp(vx, max_linear), clamp(wz, max_turn)
+    # In place, always turn right (clockwise, wz < 0), even when left is shorter.
+    # Nav2 recomputes the heading error each cycle, so it still ends at the
+    # heading. While driving, wz keeps its sign: the robot must follow the path.
+    if abs(vx) < 1e-3:
+        wz = -abs(wz)
+    return (vx, 0.0, wz), 'Following plan'
 
 
 class RobotNavigationService:
@@ -64,6 +74,7 @@ class RobotNavigationService:
         self._trace_info = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
+        self._stopped_by_user = False
         self._thread = None
         self._token = None
         self._lease_at = 0.0
@@ -81,7 +92,15 @@ class RobotNavigationService:
                     'goal': self._goal, 'result': self._result,
                     'lease_remaining_seconds': max(0.0, LEASE_SECONDS - (time.monotonic() - self._lease_at)) if running else 0.0}
 
-    def start(self, x, y, yaw, *, max_linear=MAX_LINEAR, max_turn=MAX_TURN):
+    def start_path(self, points, yaw=None, *, max_linear=MAX_LINEAR, max_turn=MAX_TURN):
+        """Follow the drawn points exactly; an obstacle stops the robot, it never detours."""
+        if not points:
+            raise NavigationError('Draw at least one point.')
+        x, y = points[-1]
+        return self.start(x, y, 0.0 if yaw is None else yaw, max_linear=max_linear, max_turn=max_turn,
+                          send=lambda: self.lidar.send_path(points, yaw))
+
+    def start(self, x, y, yaw, *, max_linear=MAX_LINEAR, max_turn=MAX_TURN, send=None):
         values = (x, y, yaw, max_linear, max_turn)
         if not all(isinstance(v, (int, float)) and math.isfinite(v) for v in values):
             raise NavigationError('Goal and limits must be finite numbers.')
@@ -103,7 +122,14 @@ class RobotNavigationService:
         if pose.get('age_s') is None or pose['age_s'] > 1.0:
             raise NavigationError('Robot pose on the map is not available yet. Set the initial pose.')
         try:
-            self.lidar.send_goal(x, y, yaw)
+            path = None
+            if send is None:
+                self.lidar.send_goal(x, y, yaw)
+            else:
+                path = send()
+                x, y, yaw = path['poses'][-1]
+        except PathError as exc:             # refused before anything was sent
+            raise NavigationError(str(exc)) from exc
         except Exception:
             # Unknown outcome: make sure move_base is not left with a live goal.
             try:
@@ -122,7 +148,10 @@ class RobotNavigationService:
             self._trace = deque(maxlen=TRACE_SAMPLES)
             self._trace_info = {'goal': [x, y, yaw], 'max_linear': max_linear, 'max_turn': max_turn,
                                 'started_at': time.time(), 'start_pose': pose and {k: pose.get(k) for k in ('x', 'y', 'yaw')}}
+            if path:
+                self._trace_info['path'] = [pose[:2] for pose in path['poses'][::5] + path['poses'][-1:]]
             self._stop.clear()
+            self._stopped_by_user = False
             self._thread = threading.Thread(target=self._run, args=(max_linear, max_turn),
                                             name='robot-navigation', daemon=True)
             self._thread.start()
@@ -158,10 +187,17 @@ class RobotNavigationService:
                 row['pose'] = [round(pose['x'], 3), round(pose['y'], 3), round(math.degrees(pose['yaw']), 1)]
         except Exception:
             pass
+        try:
+            # Sampled before this tick is sent, so this is the previous tick.
+            row['sent'] = [round(v, 3) for v in self.controller.last_stream_velocity]
+        except Exception:
+            pass
         if self.imu is not None:
             try:
                 imu = self.imu().get('imu') or {}
-                row['imu'] = [round(imu['rpy_deg'][2], 1), round(imu['gyroscope_rad_s'][2], 3)]
+                rpy, gyro = imu['rpy_deg'], imu['gyroscope_rad_s']
+                row['imu'] = [round(rpy[2], 1), round(gyro[2], 3)]
+                row['tilt'] = [round(rpy[0], 1), round(rpy[1], 1), round(gyro[0], 3), round(gyro[1], 3)]
             except Exception:
                 pass
         with self._lock:
@@ -220,6 +256,13 @@ class RobotNavigationService:
             except Exception as exc:
                 with self._lock:
                     self._error = self._error or 'Could not cancel the move_base goal: %s' % exc
+            if self._error is None and (self._result == 'SUCCEEDED' or self._stopped_by_user):
+                # Before this thread ends, so no new goal can start in between.
+                try:
+                    self.lidar.localize_after_stop()
+                except Exception as exc:
+                    with self._lock:
+                        self._error = self._error or 'Could not localize after stopping: %s' % exc
             with self._lock:
                 self._velocity = ZERO
                 self._token = None
@@ -227,10 +270,12 @@ class RobotNavigationService:
                     self._state = 'Stopped'
 
     def stop(self):
+        self._stopped_by_user = True
         self._stop.set()
         return self.status()
 
     def shutdown(self):
-        self.stop()
+        self._stopped_by_user = False
+        self._stop.set()
         if self._thread is not None:
             self._thread.join(timeout=5.0)

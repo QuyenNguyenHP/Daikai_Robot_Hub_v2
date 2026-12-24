@@ -23,6 +23,8 @@ export const setLidarGate = (settings) => jsonPost('/api/robot/lidar/gate', sett
 export const setLidarInitialPose = (pose) => jsonPost('/api/robot/lidar/initial-pose', pose)
 export const autoLocalizeLidar = () => jsonPost('/api/robot/lidar/auto-localize', undefined, 45000)
 export const startNavigation = (goal) => jsonPost('/api/robot/navigation/start', goal)
+export const checkPath = (path) => jsonPost('/api/robot/navigation/path/check', path)
+export const startPath = (path) => jsonPost('/api/robot/navigation/path/start', path)
 export const navigationHeartbeat = (token) => jsonPost('/api/robot/navigation/heartbeat', { lease_token: token }, 3000)
 export const stopNavigation = () => jsonPost('/api/robot/navigation/stop', undefined, 8000)
 export const leaveNavigation = () => fetch(`${API_URL}/api/robot/navigation/stop`, { method: 'POST', keepalive: true })

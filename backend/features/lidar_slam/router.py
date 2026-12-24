@@ -5,6 +5,7 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from starlette.concurrency import run_in_threadpool
 
+from backend.features.lidar_slam.drawn_path import PathError
 from backend.features.lidar_slam.navigation import NavigationError
 from backend.features.lidar_slam.schemas import (
     LidarGateRequest,
@@ -14,6 +15,8 @@ from backend.features.lidar_slam.schemas import (
     LidarZonesRequest,
     NavigationGoalRequest,
     NavigationHeartbeatRequest,
+    NavigationPathCheckRequest,
+    NavigationPathRequest,
     PoseRequest,
 )
 from backend.features.lidar_slam.service import Ros2LidarError, Ros2LidarService
@@ -188,8 +191,8 @@ def auto_localize_lidar(request: Request):
     return dict(lidar_payload(request.app.state), localization=result)
 
 
-@router.post('/api/robot/navigation/start')
-def start_navigation(request: Request, payload: NavigationGoalRequest):
+def start_session(request, start):
+    """Run `start(navigation service)` when no other motion owns the robot."""
     try:
         with motion_start_lock(request):
             state = request.app.state
@@ -204,10 +207,34 @@ def start_navigation(request: Request, payload: NavigationGoalRequest):
             if state.ros2_lidar.localizing():
                 raise NavigationError('Wait for localization on the map to finish.')
             # Live FSM, limits and the lidar gate are checked again in stream_velocity.
-            return state.robot_navigation.start(payload.x, payload.y, payload.yaw,
-                                                max_linear=payload.max_linear, max_turn=payload.max_turn)
+            return start(state.robot_navigation)
     except (NavigationError, Ros2LidarError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.post('/api/robot/navigation/start')
+def start_navigation(request: Request, payload: NavigationGoalRequest):
+    return start_session(request, lambda navigation: navigation.start(
+        payload.x, payload.y, payload.yaw, max_linear=payload.max_linear, max_turn=payload.max_turn))
+
+
+@router.post('/api/robot/navigation/path/check')
+def check_navigation_path(request: Request, payload: NavigationPathCheckRequest):
+    # Read only: the path the robot would follow from here, or why it is refused.
+    try:
+        path = ros2_lidar(request).plan_path([(p.x, p.y) for p in payload.points], payload.yaw)
+    except PathError as exc:
+        return {'ok': False, 'reason': str(exc), 'at': exc.at}
+    except Ros2LidarError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    return dict(path, ok=True)
+
+
+@router.post('/api/robot/navigation/path/start')
+def start_navigation_path(request: Request, payload: NavigationPathRequest):
+    return start_session(request, lambda navigation: navigation.start_path(
+        [(p.x, p.y) for p in payload.points], payload.yaw,
+        max_linear=payload.max_linear, max_turn=payload.max_turn))
 
 
 @router.post('/api/robot/navigation/heartbeat')

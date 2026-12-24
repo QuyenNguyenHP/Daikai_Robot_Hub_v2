@@ -34,7 +34,8 @@ The page shows how many returns per scan were removed.
 
 The worker never sends robot commands. It only reports `/cmd_vel`. The backend
 sends requests through files in `requests/` and waits for an answer in
-`acks/`. These requests are goal (`NavigateToPose` action), cancel, initial
+`acks/`. These requests are goal (`NavigateToPose` action), drawn path (`FollowPath`
+action), cancel, initial
 pose (`/initialpose`), save map, reload the planner map (`nav_map_server`
 `load_map`, after keep-out zones change) and reset. If no answer comes in time, the
 outcome is reported as unknown and nothing is retried.
@@ -58,7 +59,7 @@ amcl's recovery (random particle injection), which runs when the scan fit drops
 
 **Behaviour tree.** [navigate_no_spin.xml](features/lidar_slam/launch/config/navigate_no_spin.xml)
 replans at 1 Hz. Its recovery only clears costmaps and waits. There is no
-autonomous Spin or BackUp. After 4 failed recoveries, or 20 s without
+autonomous Spin or BackUp. After 4 failed recoveries, or 30 s without
 progress, the goal ends as ABORTED.
 
 ## Safety gate (autonomous only)
@@ -139,8 +140,11 @@ navigation mode, a fresh scan, the gate enabled and a map pose younger than
 handover exclude one another.
 
 Each session keeps a read-only trace at 5 Hz, until the next session starts:
-Nav2's `cmd_vel`, the command sent, the gate result, the Nav2 state, the map
-pose and the robot IMU yaw and yaw rate. It is read with
+Nav2's `cmd_vel`, the command within the page limits (`command`), the gate
+result, the velocity last sent to the robot after the gate and acceleration
+limit (`sent`), the Nav2 state, the map pose, the robot IMU yaw and yaw rate
+(`imu`) and its tilt (`tilt`: roll, pitch in degrees, then their rates in rad/s).
+It is read with
 `GET /api/robot/navigation/trace`. If the IMU turns but the map pose does not,
 localization lost track. If neither turns while a turn is commanded, the robot
 did not follow the command.
@@ -154,6 +158,32 @@ speeds are 0.4 m/s. The R1 also ignores small commands: in a trace, an in-place
 turn at 0.5 rad/s left the IMU yaw rate near 0. Nav2 therefore drives at
 0.4 m/s (also the minimum) and turns in place at 0.9 rad/s. The R1 locomotion
 controller does the ramping.
+
+**Drawn path.** **Draw path** takes up to 50 clicked points.
+[drawn_path.py](features/lidar_slam/drawn_path.py) joins them from the robot's
+pose in straight lines and rounds the corners where there is room. The path is
+refused if it crosses a wall, keep-out zone or unmapped cell, passes closer than
+the body needs to turn on the spot (0.41 m with the default footprint; relaxed
+for the first 0.6 m if the robot already stands closer), or comes within 0.5 m
+of itself. `POST /api/robot/navigation/path/check` previews it and sends nothing;
+`path/start` checks again from the current pose. The worker sends the path to
+Nav2's `FollowPath` action, without the planner, so there is no detour: at an
+obstacle the robot stops, continues if the way clears, and the session ends as
+ABORTED when Nav2 sees a collision ahead or no progress for 30 s. Nav2 fixes the
+path end in `odom`, so the worker sends the same path again when localization
+moves `map -> odom`. Lease, speed limits, gate, Stop and trace are the same as
+for a goal.
+
+**Right turns only.** When `vx` is 0 the Hub always sends `wz` negative
+(clockwise), so a small correction to the left becomes almost a full turn to the
+right. While driving, the robot still curves both ways to follow the path. In the
+trace, `nav2` keeps Nav2's sign and `command` has the forced one.
+
+**Goal tolerance.** A goal is reached within 0.35 m and 0.2 rad (11°). The R1
+coasts about 0.25 m after the forward command drops to 0. With a 0.25 m
+tolerance it stopped on the boundary, and Nav2 alternated between turning to the
+goal heading and turning back to the goal point (+0.9/-0.9 rad/s). Keep
+`goal_checker.xy_goal_tolerance` and `FollowPath.goal_dist_tol` equal.
 
 ## Using it
 
@@ -176,12 +206,21 @@ controller does the ramping.
    recover from a large heading error on its own; a wrong pose makes the scan
    look like obstacles across the room and the planner fails. Nav2 needs a few
    seconds to activate.
-4. Put the robot in locomotion (FSM 811), **Pick goal**, then **Go to goal**.
+4. Put the robot in locomotion (FSM 811), **Pick goal** (press on the map and
+   drag to point the arrow), adjust **Goal heading** if needed, then **Go to goal**.
+   0° points right on the map and positive angles turn left.
+   Or **Draw path**, click the points in order, then **Follow path**.
    **Stop navigation**, or leaving the page, stops the robot.
 
 ## Auto localize
 
-It runs once automatically after each **Navigate on map** (pass
+It runs once after each reached goal and after **Stop navigation** (or leaving
+the page), but not after an aborted goal, a lost connection or a fault: the
+backend waits 2 s for the robot to settle, then localizes. New goals are refused
+until it finishes, and the robot should not be moved meanwhile. A poor fit keeps
+the current amcl pose and shows the reason.
+
+It also runs once automatically after each **Navigate on map** (pass
 `auto_localize: false` to `/api/robot/lidar/mode` to skip it), and on demand
 with the button. A mode change or Stop lidar while it waits cancels it, so a
 pose found on one map is never applied to another. The state is in the
@@ -235,6 +274,7 @@ Foxy packages. The user must be in the `dialout` group for the serial port.
 ```bash
 python3 -m unittest discover -s tests -p test_lidar_navigation.py
 python3 -m unittest discover -s tests -p test_keepout_maps.py
+python3 -m unittest discover -s tests -p test_drawn_path.py
 python3 -m unittest discover -s tests -p test_scan_matching.py
 ```
 

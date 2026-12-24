@@ -75,6 +75,9 @@ class RobotControlService:
         # Optional velocity filter for autonomous streams only (the lidar gate).
         # Manual Console/Teleoperation commands do not pass through it.
         self.autonomous_gate = None
+        # Last velocity accepted by the robot in stream_velocity, after the gate
+        # and the acceleration limit. Diagnostics only.
+        self.last_stream_velocity = None
         self._mode_poll_lock = threading.Lock()
         self._mode_query_active = threading.Event()
         self._mode_confirmed_at = None
@@ -774,6 +777,7 @@ class RobotControlService:
         if not self._lock.acquire(blocking=False):
             raise RobotControlBusyError("Another robot control command is running.")
         client = None
+        self.last_stream_velocity = None
         previous = (0.0, 0.0, 0.0)
         last_tick = time.monotonic()
         def check_mode():
@@ -827,6 +831,7 @@ class RobotControlService:
                 previous = tuple(velocity)
                 code = client.SetVelocity(*previous, STREAM_VELOCITY_DURATION)
                 self._require_velocity_success(code, "continuous autonomous movement")
+                self.last_stream_velocity = previous
                 self._set_result("autonomous_velocity", code=code)
                 stop_event.wait(STREAM_UPDATE_PERIOD)
         except RobotControlError as exc:

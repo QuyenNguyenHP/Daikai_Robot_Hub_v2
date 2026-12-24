@@ -1,5 +1,6 @@
 """Lidar gate, navigation session and ROS2 lidar service checks. No ROS, no robot motion."""
 import json
+import re
 import tempfile
 import threading
 import time
@@ -133,8 +134,8 @@ class ServiceGateTests(unittest.TestCase):
             self.assertEqual(len(service.self_filter_box()), 3)
 
 
-class AutoLocalizeOnLoadTests(unittest.TestCase):
-    """Loading a map localizes once, as soon as amcl reports a pose."""
+class LocalizeCase(unittest.TestCase):
+    """Shared fixtures: a navigation service with a fake matcher."""
 
     def service(self):
         maps = tempfile.mkdtemp()
@@ -162,6 +163,10 @@ class AutoLocalizeOnLoadTests(unittest.TestCase):
         while time.monotonic() < deadline and not predicate():
             time.sleep(0.02)
         return predicate()
+
+
+class AutoLocalizeOnLoadTests(LocalizeCase):
+    """Loading a map localizes once, as soon as amcl reports a pose."""
 
     def test_loading_a_map_localizes_once_when_amcl_is_ready(self):
         service = self.service()
@@ -204,6 +209,31 @@ class AutoLocalizeOnLoadTests(unittest.TestCase):
         time.sleep(0.4)
         service._match_and_set.assert_not_called()
         self.assertIsNone(service.status()['localization'])
+
+
+class LocalizeAfterStopTests(LocalizeCase):
+    def ready_service(self):
+        service = self.service()
+        service.STOP_SETTLE_S = 0.2
+        service.set_mode('navigation', 'room', auto_localize=False)
+        self.amcl_ready(service)
+        return service
+
+    def test_reached_goal_localizes_once_after_settling(self):
+        service = self.ready_service()
+        service.localize_after_stop()
+        self.assertTrue(service.localizing())      # blocks a new goal at once
+        self.assertTrue(service.status()['localization']['after_stop'])
+        service._match_and_set.assert_not_called()
+        self.assertTrue(self.wait_for(lambda: (service._localization or {}).get('state') == 'ok'))
+        self.assertEqual(service._match_and_set.call_count, 1)
+
+    def test_mode_change_while_settling_skips_localization(self):
+        service = self.ready_service()
+        service.localize_after_stop()
+        service.set_mode('off')
+        time.sleep(0.5)
+        service._match_and_set.assert_not_called()
 
 
 class NodeCrashTests(unittest.TestCase):
@@ -269,12 +299,14 @@ class StreamGateTests(unittest.TestCase):
              patch.object(service, '_require_locomotion'), \
              patch('backend.shared.control.service.time.monotonic', side_effect=lambda: clock[0]):
             service.stream_velocity(lambda dt: next(values), stop_event=event)
+        self.last_stream_velocity = service.last_stream_velocity
         return [call.args[:3] for call in client.SetVelocity.call_args_list]
 
     def test_gate_zeroes_forward_command_and_final_stop_is_sent(self):
         sent = self.stream(lambda desired: (0.0, desired[1], desired[2]), [(0.3, 0, 0.2)] * 5 + [None])
         self.assertTrue(all(v[0] == 0.0 for v in sent))
         self.assertGreater(sent[-2][2], 0)
+        self.assertEqual(self.last_stream_velocity, sent[-2])
         self.assertEqual(sent[-1], (0.0, 0.0, 0.0))
 
     def test_gate_cannot_increase_or_reverse_velocity(self):
@@ -298,6 +330,13 @@ class StreamGateTests(unittest.TestCase):
 
 
 class NavigationTests(unittest.TestCase):
+    def test_nav2_goal_tolerances_match(self):
+        path = Path(__file__).resolve().parents[3] / 'backend/features/lidar_slam/launch/config/nav2.yaml'
+        text = path.read_text()
+        values = [re.search(r'^ *%s: ([0-9.]+)' % name, text, re.M).group(1)
+                  for name in ('xy_goal_tolerance', 'goal_dist_tol')]
+        self.assertEqual(values[0], values[1])
+
     def test_cmd_vel_is_clamped_and_stale_is_zero(self):
         fresh = {'cmd_vel': {'vx': 0.9, 'vy': 0.4, 'wz': -2.0, 'age_s': 0.1}}
         self.assertEqual(command_from(fresh)[0], (0.5, 0.0, -1.0))
@@ -305,6 +344,13 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(command_from(stale)[0], ZERO)
         self.assertEqual(command_from({'cmd_vel': {'vx': float('nan'), 'wz': 0, 'age_s': 0}})[0], ZERO)
         self.assertEqual(command_from({})[0], ZERO)
+
+    def test_in_place_turns_are_always_to_the_right(self):
+        def command(vx, wz):
+            return command_from({'cmd_vel': {'vx': vx, 'vy': 0, 'wz': wz, 'age_s': 0.1}})[0]
+        self.assertEqual(command(0.0, 0.9), (0.0, 0.0, -0.9))
+        self.assertEqual(command(0.0, -0.9), (0.0, 0.0, -0.9))
+        self.assertEqual(command(0.4, 0.3), (0.4, 0.0, 0.3))    # curves follow the path
 
     def lidar(self, **status):
         lidar = Mock()
@@ -348,14 +394,15 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(outputs, [(0.2, 0.0, 0.1), ZERO])
         self.assertEqual(service.status()['state'], 'Goal reached')
         lidar.cancel_goal.assert_not_called()
+        lidar.localize_after_stop.assert_called_once_with()
 
     def test_session_trace_records_commands_pose_and_imu_without_changing_them(self):
         lidar = self.lidar()
         lidar.navigation.return_value = {'state': 'ACTIVE', 'cmd_vel': {'vx': 0.0, 'vy': 0, 'wz': -0.5, 'age_s': 0.05}}
         lidar.map_pose.return_value = {'x': 1.0, 'y': 2.0, 'yaw': 1.5708}
         lidar.last_gate.return_value = {'allowed': [0.0, 0.0, -0.5], 'blocked': []}
-        imu = Mock(return_value={'imu': {'rpy_deg': [0, 0, 42.0], 'gyroscope_rad_s': [0, 0, -0.45]}})
-        controller = Mock(network_interface='test')
+        imu = Mock(return_value={'imu': {'rpy_deg': [1.5, -3.0, 42.0], 'gyroscope_rad_s': [0.1, -0.2, -0.45]}})
+        controller = Mock(network_interface='test', last_stream_velocity=(0.0, 0.0, -0.075))
         outputs = []
 
         def stream(target, *, stop_event, recheck_locomotion):
@@ -373,10 +420,40 @@ class NavigationTests(unittest.TestCase):
         row = trace['samples'][0]
         self.assertEqual((row['command'], row['nav2'][:2], row['pose'], row['imu']),
                          ([0.0, 0.0, -0.5], [0.0, -0.5], [1.0, 2.0, 90.0], [42.0, -0.45]))
+        self.assertEqual((row['sent'], row['tilt']), ([0.0, 0.0, -0.075], [1.5, -3.0, 0.1, -0.2]))
         # A failing IMU or lidar read only drops that field.
         imu.side_effect = RuntimeError('no imu')
         service._sample(1.0, {'state': 'ACTIVE'}, ZERO, 'x')
         self.assertNotIn('imu', service.trace()['samples'][-1])
+        self.assertNotIn('tilt', service.trace()['samples'][-1])
+
+    def stopped_session(self, end, failure=None):
+        lidar = self.lidar()
+        lidar.navigation.return_value = {'state': 'ACTIVE'}
+        controller = Mock(network_interface='test')
+
+        def stream(target, *, stop_event, recheck_locomotion):
+            stop_event.wait(2)
+            if failure:
+                raise failure
+        controller.stream_velocity.side_effect = stream
+        service = RobotNavigationService(lidar, controller)
+        service.start(1.0, 2.0, 0.0)
+        getattr(service, end)()
+        service._thread.join(3)
+        self.assertFalse(service.status()['running'])
+        lidar.cancel_goal.assert_called_once_with()
+        return lidar
+
+    def test_user_stop_cancels_goal_then_localizes_once(self):
+        lidar = self.stopped_session('stop')
+        lidar.localize_after_stop.assert_called_once_with()
+        names = [call[0] for call in lidar.mock_calls]
+        self.assertLess(names.index('cancel_goal'), names.index('localize_after_stop'))
+
+    def test_shutdown_or_failed_stop_does_not_localize(self):
+        self.stopped_session('shutdown').localize_after_stop.assert_not_called()
+        self.stopped_session('stop', RobotControlError('stop failed')).localize_after_stop.assert_not_called()
 
     def test_expired_lease_stops_and_cancels_goal(self):
         lidar = self.lidar()
@@ -394,6 +471,7 @@ class NavigationTests(unittest.TestCase):
         lidar.cancel_goal.assert_called_once()
         with self.assertRaises(NavigationError):
             service.heartbeat(token)
+        lidar.localize_after_stop.assert_not_called()
 
     def test_failed_goal_send_cancels_and_does_not_stream(self):
         lidar = self.lidar()

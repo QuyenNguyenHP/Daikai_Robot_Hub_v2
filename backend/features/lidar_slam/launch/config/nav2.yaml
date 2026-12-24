@@ -83,11 +83,16 @@ controller_server:
     progress_checker:
       plugin: nav2_controller::SimpleProgressChecker
       required_movement_radius: 0.3
-      movement_time_allowance: 20.0
+      # The Hub turns in place to the right only: up to a full turn (~9 s) or two.
+      movement_time_allowance: 30.0
     goal_checker:
       plugin: nav2_controller::SimpleGoalChecker
-      xy_goal_tolerance: 0.25
-      yaw_goal_tolerance: 0.3
+      # Keep xy_goal_tolerance equal to FollowPath.goal_dist_tol. The R1 coasts
+      # ~0.25 m after vx drops to 0. With 0.25 m it stopped on the boundary, and
+      # Nav2 alternated between +0.9 (turn to the goal heading) and -0.9 rad/s
+      # (turn back to the goal point) (trace, 2026-12-24).
+      xy_goal_tolerance: 0.35
+      yaw_goal_tolerance: 0.2
       stateful: true
     # The R1 ignores small commands: an in-place turn at 0.5 rad/s left the IMU
     # yaw rate at ~0 (navigation trace, 2026-12-24) while Auto Walk turns at
@@ -121,6 +126,7 @@ controller_server:
       regulated_linear_scaling_min_speed: 0.4
       use_rotate_to_heading: true
       rotate_to_heading_min_angle: 0.785
+      goal_dist_tol: 0.35      # same as goal_checker.xy_goal_tolerance
       max_angular_accel: 20.0
       allow_reversing: false
 

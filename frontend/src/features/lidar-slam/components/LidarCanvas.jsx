@@ -1,6 +1,7 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 const LOCAL_VIEW_M = 8
+const DRAG_PX = 8       // shorter drags count as a click
 
 function transformPoint(pose, [x, y]) {
   const c = Math.cos(pose.yaw)
@@ -8,10 +9,11 @@ function transformPoint(pose, [x, y]) {
   return [pose.x + c * x - s * y, pose.y + s * x + c * y]
 }
 
-export function LidarCanvas({ status, mapImage, tool, pendingGoal, onPick }) {
+export function LidarCanvas({ status, mapImage, tool, pendingGoal, drawnPath, onPick }) {
   const canvasRef = useRef(null)
   const dragRef = useRef(null)
   const viewRef = useRef(null)
+  const [preview, setPreview] = useState(null)
   const map = status?.map
   const pose = status?.pose
   const haveMap = Boolean(mapImage && map && status?.mode !== 'off')
@@ -110,6 +112,12 @@ export function LidarCanvas({ status, mapImage, tool, pendingGoal, onPick }) {
       ctx.lineWidth = 2
       ctx.beginPath(); ctx.arc(cx, cy, 5, 0, Math.PI * 2); ctx.fill()
       ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(tx, ty); ctx.stroke()
+      const angle = Math.atan2(ty - cy, tx - cx)
+      ctx.beginPath()
+      ctx.moveTo(tx + Math.cos(angle) * 6, ty + Math.sin(angle) * 6)
+      ctx.lineTo(tx + Math.cos(angle + 2.4) * 7, ty + Math.sin(angle + 2.4) * 7)
+      ctx.lineTo(tx + Math.cos(angle - 2.4) * 7, ty + Math.sin(angle - 2.4) * 7)
+      ctx.fill()
       ctx.lineWidth = 1
     }
     // Keep-out zones of the active navigation map.
@@ -126,10 +134,49 @@ export function LidarCanvas({ status, mapImage, tool, pendingGoal, onPick }) {
       ctx.lineWidth = 1
     }
     const goal = status?.navigation?.goal
-    if (haveMap && goal) arrow(goal[0], goal[1], goal[2], '#ffb547')
-    if (haveMap && pendingGoal) arrow(pendingGoal.x, pendingGoal.y, pendingGoal.yaw, pendingGoal.kind === 'pose' ? '#c792ea' : '#ffb547')
+    const picked = preview || pendingGoal
+    if (haveMap && goal && picked?.kind !== 'goal' && !drawnPath?.points.length) arrow(goal[0], goal[1], goal[2], '#ffb547')
+    // Drawn path: dashed clicked points, solid path after the backend check.
+    if (haveMap && drawnPath?.points.length) {
+      const { points, check } = drawnPath
+      const line = (list, color, width, dash = []) => {
+        ctx.strokeStyle = color
+        ctx.lineWidth = width
+        ctx.setLineDash(dash)
+        ctx.beginPath()
+        list.forEach((p, i) => { const [cx, cy] = toCanvas(p); i ? ctx.lineTo(cx, cy) : ctx.moveTo(cx, cy) })
+        ctx.stroke()
+        ctx.setLineDash([])
+        ctx.lineWidth = 1
+      }
+      line([...(robot ? [[robot.x, robot.y]] : []), ...points.map((p) => [p.x, p.y])], '#ffb547', 1.5, [5, 5])
+      if (check?.ok) {
+        line(check.poses, '#ffb547', 3)
+        const [x, y, yaw] = check.poses[check.poses.length - 1]
+        arrow(x, y, yaw, '#ffb547', 36)
+      }
+      points.forEach((p, i) => {
+        const [cx, cy] = toCanvas([p.x, p.y])
+        ctx.fillStyle = '#ffb547'
+        ctx.beginPath(); ctx.arc(cx, cy, 7, 0, Math.PI * 2); ctx.fill()
+        ctx.fillStyle = '#050b14'
+        ctx.font = '10px sans-serif'
+        ctx.textAlign = 'center'
+        ctx.textBaseline = 'middle'
+        ctx.fillText(String(i + 1), cx, cy)
+      })
+      const rings = check?.ok ? check.sharp_corners.map((c) => [c, '#ff9800']) : check?.at ? [[check.at, '#ff5d6c']] : []
+      rings.forEach(([p, color]) => {
+        const [cx, cy] = toCanvas(p)
+        ctx.strokeStyle = color
+        ctx.lineWidth = 3
+        ctx.beginPath(); ctx.arc(cx, cy, 13, 0, Math.PI * 2); ctx.stroke()
+        ctx.lineWidth = 1
+      })
+    }
+    if (haveMap && picked) arrow(picked.x, picked.y, picked.yaw, picked.kind === 'pose' ? '#c792ea' : '#ffb547', 36)
     if (robot) arrow(robot.x, robot.y, robot.yaw, '#4fc3f7', 18)
-  }, [status, mapImage, haveMap, map, pose, pendingGoal])
+  }, [status, mapImage, haveMap, map, pose, pendingGoal, drawnPath, preview])
 
   const point = (event) => {
     const view = viewRef.current
@@ -137,25 +184,41 @@ export function LidarCanvas({ status, mapImage, tool, pendingGoal, onPick }) {
     const rect = canvasRef.current.getBoundingClientRect()
     return view.fromCanvas(event.clientX - rect.left, event.clientY - rect.top)
   }
+  // Press sets the position; dragging points the arrow. A plain click keeps the
+  // robot's current heading.
+  const selection = (event) => {
+    const start = dragRef.current
+    const end = point(event)
+    if (!start || !end) return null
+    const dragged = Math.hypot(event.clientX - start.clientX, event.clientY - start.clientY) > DRAG_PX
+    const yaw = dragged ? Math.atan2(end[1] - start.y, end[0] - start.x) : (pose?.yaw || 0)
+    return { kind: tool, x: start.x, y: start.y, yaw }
+  }
   const down = (event) => {
     if (!tool) return
     const p = point(event)
-    if (p) dragRef.current = p
+    if (!p) return
+    if (tool === 'path') {
+      onPick({ kind: 'path', x: p[0], y: p[1] })
+      return
+    }
+    dragRef.current = { x: p[0], y: p[1], clientX: event.clientX, clientY: event.clientY }
+    event.currentTarget.setPointerCapture(event.pointerId)
+    setPreview(selection(event))
+  }
+  const move = (event) => { if (dragRef.current) setPreview(selection(event)) }
+  const cancel = () => {
+    dragRef.current = null
+    setPreview(null)
   }
   const up = (event) => {
-    const start = dragRef.current
-    dragRef.current = null
-    const end = point(event)
-    if (!start || !end) return
-    const dx = end[0] - start[0]
-    const dy = end[1] - start[1]
-    // Drag to set heading; a plain click keeps the robot's current heading.
-    const yaw = Math.hypot(dx, dy) > 0.1 ? Math.atan2(dy, dx) : (pose?.yaw || 0)
-    onPick({ kind: tool, x: start[0], y: start[1], yaw })
+    const picked = tool ? selection(event) : null
+    cancel()
+    if (picked) onPick(picked)
   }
 
   return (
     <canvas ref={canvasRef} className={`lidar-canvas ${tool ? 'picking' : ''}`}
-      onPointerDown={down} onPointerUp={up} aria-label="Lidar scan and map" />
+      onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} aria-label="Lidar scan and map" />
   )
 }

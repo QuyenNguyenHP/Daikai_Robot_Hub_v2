@@ -1,7 +1,7 @@
 import { useMapImage } from './hooks/useMapImage.js'
 import { LidarCanvas } from './components/LidarCanvas.jsx'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { getLidarWebSocketUrl, startLidar, stopLidar, setLidarMode, saveLidarMap, setLidarGate, setLidarInitialPose, autoLocalizeLidar, startNavigation, navigationHeartbeat, stopNavigation, leaveNavigation } from './api.js'
+import { getLidarWebSocketUrl, startLidar, stopLidar, setLidarMode, saveLidarMap, setLidarGate, setLidarInitialPose, autoLocalizeLidar, startNavigation, checkPath, startPath, navigationHeartbeat, stopNavigation, leaveNavigation } from './api.js'
 import { useRobotMode } from '../../shared/hooks/useRobotMode.js'
 import { MapEditor } from './components/MapEditor.jsx'
 
@@ -17,6 +17,10 @@ const GATE_FIELDS = [
   ['min_points', 'Min points', 1, 50, 1],
 ]
 
+const toDegrees = (yaw) => Math.round(yaw * 180 / Math.PI)
+// Wrapped to -180..180 degrees.
+const toYaw = (degrees) => Math.atan2(Math.sin(degrees * Math.PI / 180), Math.cos(degrees * Math.PI / 180))
+
 export function LidarSlamPage() {
   const [status, setStatus] = useState(null)
   const [online, setOnline] = useState(false)
@@ -28,6 +32,9 @@ export function LidarSlamPage() {
   const [mapName, setMapName] = useState('')
   const [tool, setTool] = useState(null)
   const [pendingGoal, setPendingGoal] = useState(null)
+  const [pathPoints, setPathPoints] = useState([])
+  const [pathYaw, setPathYaw] = useState(null)      // null: heading in which the robot arrives
+  const [pathCheck, setPathCheck] = useState(null)
   const [gateDraft, setGateDraft] = useState(null)
   const [speeds, setSpeeds] = useState({ max_linear: 0.4, max_turn: 0.9 })
   const token = useRef(null)
@@ -102,6 +109,35 @@ export function LidarSlamPage() {
     if (!selectedMap && status?.maps?.length) setSelectedMap(status.map_name || status.maps[status.maps.length - 1])
   }, [status?.maps, status?.map_name, selectedMap])
 
+  const clearPath = () => {
+    setPathPoints([])
+    setPathYaw(null)
+  }
+
+  // Ask the backend for the path it would follow; the start checks it again.
+  useEffect(() => {
+    setPathCheck(null)
+    if (!pathPoints.length) return undefined
+    let current = true
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await checkPath({ points: pathPoints, yaw: pathYaw })
+        if (current) setPathCheck(result)
+      } catch (failure) { if (current) setPathCheck({ ok: false, reason: failure.message }) }
+    }, 250)
+    return () => {
+      current = false
+      window.clearTimeout(timer)
+    }
+  }, [pathPoints, pathYaw])
+
+  // Points belong to one map.
+  useEffect(() => {
+    setPathPoints([])
+    setPathYaw(null)
+    setTool((active) => (active === 'path' ? null : active))
+  }, [status?.map_name, status?.mode])
+
   const run = async (name, action) => {
     setBusy(name)
     setError('')
@@ -114,6 +150,8 @@ export function LidarSlamPage() {
       if (name === 'navigate') {
         token.current = next.lease_token
         setPendingGoal(null)
+        setTool(null)
+        clearPath()
       }
       return next
     } catch (failure) { setError(failure.message) } finally { setBusy('') }
@@ -121,10 +159,15 @@ export function LidarSlamPage() {
   }
 
   const pick = (selection) => {
+    if (selection.kind === 'path') {
+      setPathPoints((points) => (points.length < 50 ? [...points, { x: selection.x, y: selection.y }] : points))
+      return
+    }
     setTool(null)
     if (selection.kind === 'pose') {
       void run('pose', () => setLidarInitialPose({ x: selection.x, y: selection.y, yaw: selection.yaw }))
     } else {
+      clearPath()
       setPendingGoal(selection)
     }
   }
@@ -148,7 +191,7 @@ export function LidarSlamPage() {
           <div><p className="eyebrow">RPLIDAR A2M12 · ROS2</p><h2>{mode === 'off' ? 'Live scan (robot frame)' : mode === 'mapping' ? 'SLAM mapping' : `Navigation · ${status?.map_name || ''}`}</h2></div>
           <span className={`status-pill ${scanFresh ? 'live' : ''}`}><i />{!online ? 'Offline' : scanFresh ? `Scan ${status?.scan?.hz || ''} Hz` : running ? 'Waiting for scan' : 'Stopped'}</span>
         </div>
-        <LidarCanvas status={status} mapImage={mapImage} tool={tool} pendingGoal={pendingGoal} onPick={pick} />
+        <LidarCanvas status={status} mapImage={mapImage} tool={tool} pendingGoal={pendingGoal} drawnPath={{ points: pathPoints, check: pathCheck }} onPick={pick} />
         <p className="mode-detail">
           {mode === 'off' && 'Robot frame: forward is up. Red points are the newest scan; coloured boxes are the safety corridors. Check the mounting: an object placed in front of the robot must appear above the blue footprint.'}
           {mode === 'mapping' && 'Walk the robot slowly (Console or remote) around the area. Avoid fast turns; scan matching has no wheel odometry. Save the map when the walls look complete.'}
@@ -241,9 +284,14 @@ export function LidarSlamPage() {
             <button className="button primary" disabled={locked || mode !== 'navigation' || motion?.running || !scanFresh || localizing} onClick={() => run('localize', autoLocalizeLidar)}>{busy === 'localize' || localizing ? 'Localizing…' : 'Auto localize'}</button>
             <button className={`button secondary ${tool === 'pose' ? 'active' : ''}`} disabled={mode !== 'navigation' || motion?.running} onClick={() => setTool(tool === 'pose' ? null : 'pose')}>Set initial pose</button>
             <button className={`button secondary ${tool === 'goal' ? 'active' : ''}`} disabled={mode !== 'navigation' || motion?.running || localizing} onClick={() => setTool(tool === 'goal' ? null : 'goal')}>Pick goal</button>
+            <button className={`button secondary ${tool === 'path' ? 'active' : ''}`} disabled={mode !== 'navigation' || motion?.running || localizing} onClick={() => {
+              setPendingGoal(null)
+              setTool(tool === 'path' ? null : 'path')
+            }}>{tool === 'path' ? 'Done drawing' : 'Draw path'}</button>
           </div>
-          {tool && <p className="mode-detail">Click on the map; drag to set the heading.</p>}
-          {localization?.state === 'waiting' && <p className="mode-detail">Map loaded: localizing automatically once Nav2 reports a pose…</p>}
+          {tool === 'path' && <p className="mode-detail">Click the points in order. The robot walks from where it stands through each point, exactly on this line: it does not go around obstacles.</p>}
+          {tool && tool !== 'path' && <p className="mode-detail">Press on the map to set the position, then drag to point the arrow where the robot should face.{tool === 'goal' ? ' You can fine-tune the heading afterwards.' : ''}</p>}
+          {localization?.state === 'waiting' && <p className="mode-detail">{localization.after_stop ? 'Navigation ended: localizing once the robot is still. Do not move it…' : 'Map loaded: localizing automatically once Nav2 reports a pose…'}</p>}
           {localization?.state === 'running' && <p className="mode-detail">Matching the scan to the map…</p>}
           {localization?.state === 'failed' && <p className="error-message">{localization.auto ? 'Automatic localization' : 'Auto localize'} did not set a pose: {localization.reason}</p>}
           {localization?.state === 'ok' && <p className="mode-detail">{localization.auto ? 'Localized automatically' : 'Localized'} at x {localization.x.toFixed(2)} m, y {localization.y.toFixed(2)} m, heading {(localization.yaw * 180 / Math.PI).toFixed(0)}° · {Math.round(localization.inliers * 100)}% of scan points on walls (mean {(localization.mean_m * 100).toFixed(1)} cm). Check that the red scan lines up with the walls.</p>}
@@ -251,11 +299,43 @@ export function LidarSlamPage() {
             <label>Max speed (m/s)<input type="number" min="0.05" max="0.5" step="0.05" value={speeds.max_linear} disabled={motion?.running} onChange={(e) => setSpeeds({ ...speeds, max_linear: Number(e.target.value) })} /></label>
             <label>Max turn (rad/s)<input type="number" min="0.1" max="1.0" step="0.05" value={speeds.max_turn} disabled={motion?.running} onChange={(e) => setSpeeds({ ...speeds, max_turn: Number(e.target.value) })} /></label>
           </div>
-          {pendingGoal && <p className="mode-detail">Goal: x {pendingGoal.x.toFixed(2)} m, y {pendingGoal.y.toFixed(2)} m, heading {(pendingGoal.yaw * 180 / Math.PI).toFixed(0)}°</p>}
+          {pathPoints.length > 0 && !motion?.running && (
+            <>
+              <div className="ros2-controls">
+                <button className="button secondary" disabled={Boolean(busy)} onClick={() => setPathPoints((points) => points.slice(0, -1))}>Undo point</button>
+                <button className="button secondary" disabled={Boolean(busy)} onClick={clearPath}>Clear path</button>
+              </div>
+              {!pathCheck && <p className="mode-detail">Checking the path…</p>}
+              {pathCheck && !pathCheck.ok && <p className="error-message">Path refused: {pathCheck.reason}{pathCheck.at ? ' See the red circle.' : ''}</p>}
+              {pathCheck?.ok && (
+                <>
+                  <p className="mode-detail">Path: {pathPoints.length} points, {pathCheck.length_m.toFixed(1)} m from the robot.</p>
+                  {pathCheck.sharp_corners.length > 0 && <p className="error-message">{pathCheck.sharp_corners.length} sharp corner(s), circled in orange: the robot stops there and turns in place, always to the right. A left corner becomes a long right turn. Spread the points out to round it.</p>}
+                  <label className="lidar-heading">Final heading: {toDegrees(pathCheck.poses[pathCheck.poses.length - 1][2])}°{pathYaw === null ? ' (as it arrives)' : ''}
+                    <input type="range" min="-180" max="180" step="5" value={toDegrees(pathYaw ?? pathCheck.poses[pathCheck.poses.length - 1][2])} disabled={busy === 'navigate'}
+                      onChange={(e) => setPathYaw(toYaw(Number(e.target.value)))} />
+                  </label>
+                </>
+              )}
+            </>
+          )}
+          {pendingGoal && (
+            <>
+              <p className="mode-detail">Goal: x {pendingGoal.x.toFixed(2)} m, y {pendingGoal.y.toFixed(2)} m</p>
+              <label className="lidar-heading">Goal heading: {toDegrees(pendingGoal.yaw)}°
+                <input type="range" min="-180" max="180" step="5" value={toDegrees(pendingGoal.yaw)} disabled={motion?.running || busy === 'navigate'}
+                  onChange={(e) => { const yaw = toYaw(Number(e.target.value)); setPendingGoal((goal) => goal && { ...goal, yaw }) }} />
+              </label>
+              <p className="mode-detail">0° = right on the map, 90° = up, ±180° = left, -90° = down.</p>
+            </>
+          )}
           <div className="ros2-controls">
             {motion?.running
               ? <button className="button danger" disabled={motion.stop_requested} onClick={() => run('stop-nav', stopNavigation)}>{motion.stop_requested ? 'Stopping…' : 'Stop navigation'}</button>
-              : <button className="button primary" disabled={locked || !pendingGoal || mode !== 'navigation' || !locomotion || robotMode?.stale || robotMode?.control_busy || !scanFresh}
+              : pathPoints.length > 0
+                ? <button className="button primary" disabled={locked || localizing || !pathCheck?.ok || mode !== 'navigation' || !locomotion || robotMode?.stale || robotMode?.control_busy || !scanFresh}
+                  onClick={() => run('navigate', () => startPath({ points: pathPoints, yaw: pathYaw, ...speeds }))}>Follow path</button>
+                : <button className="button primary" disabled={locked || localizing || !pendingGoal || mode !== 'navigation' || !locomotion || robotMode?.stale || robotMode?.control_busy || !scanFresh}
                   onClick={() => run('navigate', () => startNavigation({ x: pendingGoal.x, y: pendingGoal.y, yaw: pendingGoal.yaw, ...speeds }))}>Go to goal</button>}
           </div>
           <p className="mode-detail">{motion?.state || 'Stopped'}{motion?.velocity && motion.running ? ` · vx ${motion.velocity[0].toFixed(2)} m/s, wz ${motion.velocity[2].toFixed(2)} rad/s` : ''}</p>

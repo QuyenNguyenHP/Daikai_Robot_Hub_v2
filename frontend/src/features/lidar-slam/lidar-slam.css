@@ -30,3 +30,5 @@
   .lidar-page { grid-template-columns: 1fr; }
   .lidar-view-panel { position: static; }
 }
+.lidar-heading { display: grid; gap: 6px; margin: 10px 0; font-size: 13px; }
+.lidar-heading input { width: 100%; }
