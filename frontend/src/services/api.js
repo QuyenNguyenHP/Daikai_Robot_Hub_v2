@@ -270,6 +270,12 @@ export const setLidarMode = (mode, mapName = null, initial = {}) => jsonPost('/a
   mode, map_name: mapName, initial_x: initial.x || 0, initial_y: initial.y || 0, initial_yaw: initial.yaw || 0,
 }, 40000)
 export const saveLidarMap = (name) => jsonPost('/api/robot/lidar/maps/save', { name })
+export const getLidarMapDetail = (name) => request(`/api/robot/lidar/maps/${encodeURIComponent(name)}`, { timeoutMs: 30000 })
+export const saveLidarMapAs = (name, newName, pixels, zones) => jsonPost(`/api/robot/lidar/maps/${encodeURIComponent(name)}/save-as`, { new_name: newName, pixels, zones }, 60000)
+export const setLidarMapZones = (name, zones) => request(`/api/robot/lidar/maps/${encodeURIComponent(name)}/zones`, {
+  method: 'PUT', timeoutMs: 20000, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ zones }),
+})
+export const deleteLidarMap = (name) => request(`/api/robot/lidar/maps/${encodeURIComponent(name)}`, { method: 'DELETE', timeoutMs: 20000 })
 export const setLidarGate = (settings) => jsonPost('/api/robot/lidar/gate', settings)
 export const setLidarInitialPose = (pose) => jsonPost('/api/robot/lidar/initial-pose', pose)
 export const autoLocalizeLidar = () => jsonPost('/api/robot/lidar/auto-localize', undefined, 45000)

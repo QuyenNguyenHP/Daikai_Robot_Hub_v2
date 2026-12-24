@@ -4,6 +4,7 @@ import {
   startLidar, stopLidar, setLidarMode, saveLidarMap, setLidarGate, setLidarInitialPose, autoLocalizeLidar,
   startNavigation, navigationHeartbeat, stopNavigation, leaveNavigation,
 } from '../services/api'
+import { MapEditor } from './MapEditor'
 
 const DIRECTION_LABELS = { front: 'Front', rear: 'Rear', left: 'Left', right: 'Right' }
 const GATE_FIELDS = [
@@ -126,6 +127,19 @@ function LidarCanvas({ status, mapImage, tool, pendingGoal, onPick }) {
       ctx.lineWidth = 2
       ctx.beginPath(); ctx.arc(cx, cy, 5, 0, Math.PI * 2); ctx.fill()
       ctx.beginPath(); ctx.moveTo(cx, cy); ctx.lineTo(tx, ty); ctx.stroke()
+      ctx.lineWidth = 1
+    }
+    // Keep-out zones of the active navigation map.
+    if (haveMap && Array.isArray(status?.zones)) {
+      ctx.fillStyle = 'rgba(255,152,0,.28)'
+      ctx.strokeStyle = '#ff9800'
+      ctx.lineWidth = 2
+      status.zones.forEach((zone) => {
+        const [ax, ay] = toCanvas([zone.x0, zone.y1])
+        const [bx, by] = toCanvas([zone.x1, zone.y0])
+        ctx.fillRect(ax, ay, bx - ax, by - ay)
+        ctx.strokeRect(ax, ay, bx - ax, by - ay)
+      })
       ctx.lineWidth = 1
     }
     const goal = status?.navigation?.goal
@@ -320,7 +334,7 @@ export function LidarPage() {
         <p className="mode-detail">
           {mode === 'off' && 'Robot frame: forward is up. Red points are the newest scan; coloured boxes are the safety corridors. Check the mounting: an object placed in front of the robot must appear above the blue footprint.'}
           {mode === 'mapping' && 'Walk the robot slowly (Console or remote) around the area. Avoid fast turns; scan matching has no wheel odometry. Save the map when the walls look complete.'}
-          {mode === 'navigation' && 'Blue arrow: robot pose. Green: planned path. The robot localizes itself once when the map loads. If the red scan still does not line up with the walls, press "Auto localize" (or "Set initial pose" by hand), then pick a goal.'}
+          {mode === 'navigation' && 'Blue arrow: robot pose. Green: planned path. Orange: keep-out zones. The robot localizes itself once when the map loads. If the red scan still does not line up with the walls, press "Auto localize" (or "Set initial pose" by hand), then pick a goal.'}
         </p>
       </section>
 
@@ -378,7 +392,7 @@ export function LidarPage() {
               )
             })}
           </div>
-          <p className="mode-detail">While the lidar runs, Auto Walk, Hand Control and Navigation cannot move into a blocked corridor, and stop when the scan is older than {settings?.max_age_s ?? 0.35} s. Turning stays allowed. Console and Teleoperation are not limited. The lidar sees only at head height: low objects are not detected.</p>
+          <p className="mode-detail">While the lidar runs, Auto Walk, Hand Control and Navigation cannot move into a blocked corridor, and stop when the scan is older than {settings?.max_age_s ?? 0.35} s. While navigating on a map, they also cannot move into its keep-out zones{status?.zones?.length ? ` (${status.zones.length} active)` : ''}. Turning stays allowed. Console and Teleoperation are not limited. The lidar sees only at head height: low objects are not detected.</p>
           {gate?.last?.blocked?.length > 0 && gate.last.age_s < 2 && <p className="error-message">Autonomous command limited: {gate.last.blocked.join(', ')}</p>}
           {settings && (
             <details className="lidar-settings">
@@ -436,6 +450,9 @@ export function LidarPage() {
           {status?.output?.length > 0 ? <pre>{status.output.join('\n')}</pre> : <p className="mode-detail">No output yet.</p>}
         </details>
       </div>
+
+      <MapEditor maps={status?.maps} activeMap={mode === 'navigation' ? status?.map_name : null}
+        initialMap={status?.map_name || selectedMap} disabled={!online} />
     </div>
   )
 }

@@ -7,7 +7,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from backend import lidar_gate
+import numpy as np
+
+from backend import lidar_gate, map_files
 from backend.robot_control import RobotControlService, RobotControlError
 from backend.robot_navigation import RobotNavigationService, NavigationError, command_from, ZERO
 from backend.ros2_lidar import Ros2LidarService, Ros2LidarError
@@ -131,7 +133,8 @@ class AutoLocalizeOnLoadTests(unittest.TestCase):
 
     def service(self):
         maps = tempfile.mkdtemp()
-        (Path(maps) / 'room.yaml').write_text('image: room.pgm\n')
+        map_files.write_map(Path(maps) / 'room.yaml', np.full((20, 20), map_files.FREE, dtype=np.uint8),
+                            0.05, (0.0, 0.0, 0.0))
         service = Ros2LidarService(maps_directory=maps)
         service._directory = tempfile.TemporaryDirectory()
         self.addCleanup(service._directory.cleanup)

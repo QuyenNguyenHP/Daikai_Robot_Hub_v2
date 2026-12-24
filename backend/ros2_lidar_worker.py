@@ -9,7 +9,8 @@ never in the Unitree backend process. It never sends robot commands.
   pose.json                 map -> base_link at 10 Hz
   map.png / map.json        newest /map at most once per second
   nav.json                  NavigateToPose state, plan and /cmd_vel
-  requests/ -> acks/        goal, cancel, initial pose, save map
+  requests/ -> acks/        goal, cancel, initial pose, save map, reload the
+                            planner map (keep-out zones) in nav_map_server
 
 The backend decides, with its own gates, whether /cmd_vel reaches the robot.
 """
@@ -25,6 +26,7 @@ import rclpy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
 from nav2_msgs.action import NavigateToPose
+from nav2_msgs.srv import LoadMap
 from nav_msgs.msg import OccupancyGrid, Path as NavPath
 from PIL import Image
 from rclpy.action import ActionClient
@@ -120,6 +122,7 @@ class LidarBridge(Node):
         self.filtered = self.create_publisher(LaserScan, '/scan_filtered', FILTERED_QOS)
         self.initial = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 1)
         self.navigator = ActionClient(self, NavigateToPose, 'navigate_to_pose')
+        self.nav_map_loader = self.create_client(LoadMap, '/nav_map_server/load_map')
         self.create_subscription(LaserScan, '/scan', self.on_scan, SENSOR_QOS)
         self.create_subscription(OccupancyGrid, '/map', self.on_map, MAP_QOS)
         self.create_subscription(Twist, '/cmd_vel', self.on_cmd_vel, 1)
@@ -178,6 +181,17 @@ class LidarBridge(Node):
         poses = path.poses[::5] + path.poses[-1:]
         self.nav['plan'] = [[round(p.pose.position.x, 3), round(p.pose.position.y, 3)] for p in poses]
         self.write_nav()
+
+    def nav_map_loaded(self, future):
+        try:
+            result = future.result().result
+        except Exception as exc:  # reported in the log only; the Hub gate already has the zones
+            self.get_logger().error('Planner map reload failed: %s' % exc)
+            return
+        if result != LoadMap.Response.RESULT_SUCCESS:
+            self.get_logger().error('Planner map reload failed (result %d).' % result)
+        else:
+            self.get_logger().info('Planner map reloaded with the new keep-out zones.')
 
     def write_nav(self):
         atomic_json(self.directory / 'nav.json', dict(self.nav, updated_at=time.monotonic()))
@@ -300,6 +314,14 @@ class LidarBridge(Node):
                 raise RuntimeError('No map received yet; walk slowly while mapping first.')
             write_map(self.grid, request['path'])
             return {'width': self.grid.info.width, 'height': self.grid.info.height}
+        if kind == 'reload_nav_map':
+            if not self.nav_map_loader.service_is_ready():
+                raise RuntimeError('Nav2 map server is not ready yet.')
+            load = LoadMap.Request()
+            load.map_url = str(request['path'])
+            future = self.nav_map_loader.call_async(load)
+            future.add_done_callback(self.nav_map_loaded)
+            return None
         if kind == 'reset_navigation':
             self.goal_serial += 1
             self.goal_handle = None

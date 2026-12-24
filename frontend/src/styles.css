@@ -873,6 +873,11 @@ main.monitor-main { max-width: 1800px; padding: 24px clamp(16px, 2vw, 36px) 32px
 .lidar-direction.blocked { border-color: rgba(255, 93, 108, .6); background: rgba(255, 93, 108, .1); }
 .lidar-direction.blocked strong { color: var(--danger); }
 .lidar-direction.stale strong { color: var(--warn); }
+.lidar-editor { grid-column: 1 / -1; }
+.lidar-editor-tools { display: flex; flex-wrap: wrap; gap: 8px; margin: 10px 0; }
+.lidar-editor-tools .button { padding: 7px 10px; font-size: 12px; }
+.lidar-editor-canvas { overflow: auto; max-height: 70vh; border: 1px solid var(--panel-border); border-radius: 8px; background: #050b14; margin: 10px 0; }
+.lidar-editor-canvas canvas { display: block; touch-action: none; image-rendering: pixelated; }
 .lidar-settings summary { cursor: pointer; color: var(--muted); font-size: 13px; margin: 10px 0; }
 .button.secondary.active { border-color: var(--warn); color: var(--warn); }
 @media (max-width: 1000px) {

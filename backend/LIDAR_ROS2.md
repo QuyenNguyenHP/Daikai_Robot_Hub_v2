@@ -24,7 +24,7 @@ default 42, localhost only). The Unitree backend process does not import
 | `driver` | Start lidar | [lidar.launch.py](ros2_lidar/lidar.launch.py): `sllidar_node` → `/scan`, static TF `base_link → laser`, `rf2o_laser_odometry` (`/scan_filtered` → `/odom`, TF `odom → base_link`) |
 | `worker` | Start lidar | [ros2_lidar_worker.py](ros2_lidar_worker.py): `/scan` → `/scan_filtered` (self-filter), scan/pose/map/plan/cmd_vel to `/dev/shm`, requests from the backend |
 | `slam` | Start mapping | [mapping.launch.py](ros2_lidar/mapping.launch.py): `slam_toolbox` online async (`map → odom`, `/map`) |
-| `slam` | Navigate on map | [navigation.launch.py](ros2_lidar/navigation.launch.py): `map_server` + `amcl` (`map → odom`), `controller_server` (Regulated Pure Pursuit), `planner_server` (NavFn), `recoveries_server` (Wait only), `bt_navigator`, lifecycle managers |
+| `slam` | Navigate on map | [navigation.launch.py](ros2_lidar/navigation.launch.py): `map_server` (clean map, `/map`) + `amcl` (`map → odom`), `nav_map_server` (map with keep-out zones, `/nav_map`, read by the global costmap), `controller_server` (Regulated Pure Pursuit), `planner_server` (NavFn), `recoveries_server` (Wait only), `bt_navigator`, lifecycle managers |
 
 **Self-filter.** The worker sets returns inside the robot box to infinity
 before SLAM, amcl and the costmaps see the scan. The default box is the gate
@@ -35,7 +35,8 @@ The page shows how many returns per scan were removed.
 The worker never sends robot commands. It only reports `/cmd_vel`. The backend
 sends requests through files in `requests/` and waits for an answer in
 `acks/`. These requests are goal (`NavigateToPose` action), cancel, initial
-pose (`/initialpose`), save map and reset. If no answer comes in time, the
+pose (`/initialpose`), save map, reload the planner map (`nav_map_server`
+`load_map`, after keep-out zones change) and reset. If no answer comes in time, the
 outcome is reported as unknown and nothing is retried.
 
 The saved maps are written by the worker from `/map` in the `map_server`
@@ -69,9 +70,42 @@ buttons and Teleoperation do not pass through the gate.
   0.10 m margin and a 0.40 × 0.60 m footprint. They can be changed on the page
   and are kept until the backend restarts.
 
+- **Keep-out zones** (see below) are checked in the same gate, while navigating
+  on a map that has them, even with the lidar corridors disabled. Without a
+  map pose younger than 1 s, `vx`/`vy` are zeroed.
+
 **Limit:** the scan plane is at head height. Tables, chairs, steps, boxes and
 people sitting on the floor below that plane are **not** seen. Keep the remote
 stop ready and use the D415 depth (Auto Walk) for low obstacles.
+
+## Map editor and keep-out zones
+
+The **Map editor & keep-out zones** panel on the Lidar page opens a saved map
+(`GET /api/robot/lidar/maps/{name}`).
+
+- **Cleanup.** Brushes paint cells free (remove ghost rays and people), wall
+  (close gaps and doorways) or unknown, with undo. The result is saved only as
+  a **new** map (`POST /maps/{name}/save-as`). An existing name is refused and
+  the source map is never changed. The zones are copied with it.
+- **Keep-out zones** are axis-aligned rectangles in the map frame, stored next
+  to the map as `NAME.zones.json` (`PUT /maps/{name}/zones`, at most 50, each
+  at least 5 cm per side). Logic: [keepout.py](keepout.py).
+  - **Nav2.** Navigate on map writes a planner copy of the map with each zone
+    grown by the larger body half-size plus 0.10 m and painted as wall. It is
+    served by `nav_map_server` on `/nav_map`, which the global costmap reads,
+    so paths go around the zones. amcl keeps the clean `/map`, because the
+    lidar cannot see a zone. Saving zones on the active map reloads the
+    planner copy through `load_map`.
+  - **Hub gate.** On the active navigation map, Navigation, Auto Walk and Hand
+    Control cannot move into a zone. The command is projected 1 s ahead (at
+    least 0.3 m) with a 0.10 m margin. If the footprint would go deeper into a
+    zone, `vx`/`vy` are zeroed. Turning, and moving out of a zone, stay
+    allowed. New zones apply at once.
+  - Goals whose footprint touches a zone are refused.
+  - Zones are only as good as the pose: localize before relying on them.
+    They do not apply in Off or Mapping mode, where there is no map pose.
+- **Delete** removes a map, its image and its zones. The map in use for
+  navigation cannot be deleted.
 
 ## Navigation session
 
@@ -176,6 +210,8 @@ Foxy packages. The user must be in the `dialout` group for the serial port.
 
 ```bash
 python3 -m unittest discover -s tests -p test_lidar_navigation.py
+python3 -m unittest discover -s tests -p test_keepout_maps.py
+python3 -m unittest discover -s tests -p test_scan_matching.py
 ```
 
 These tests use files and mocks only, with no ROS and no robot motion. A

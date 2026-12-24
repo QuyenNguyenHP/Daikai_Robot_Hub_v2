@@ -24,13 +24,15 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from backend import lidar_gate
+from backend import keepout, lidar_gate, map_files
 from backend.ros2_runtime import ros_environment, ros_prefix
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 LAUNCH_DIRECTORY = Path(__file__).resolve().parent / 'ros2_lidar'
 MAP_NAME = re.compile(r'^[A-Za-z0-9_-]{1,40}$')
 MODES = ('off', 'mapping', 'navigation')
+# Keep-out zones are enforced by the gate only with a map pose at most this old.
+ZONE_POSE_MAX_AGE_S = 1.0
 # On the R1 head mount the lidar's 0° points to the robot's left: rotate the
 # scan +90° about z so robot forward (base_link +x) is the lidar's -90° side.
 LIDAR_YAW_DEFAULT = math.pi / 2
@@ -80,6 +82,7 @@ class Ros2LidarService:
         self._error = None
         self._gate_settings = dict(lidar_gate.DEFAULT_SETTINGS)
         self._last_gate = None
+        self._zones = []          # keep-out zones of the active navigation map (gate lock)
         self._cache = {}
         self.python = os.getenv('R1_ROS_PYTHON', '/usr/bin/python3')
         self.workspace = Path(os.path.expanduser(os.getenv('R1_LIDAR_WS', '~/ros2_lidar_ws'))) / 'install'
@@ -211,19 +214,49 @@ class Ros2LidarService:
                 'age_s': None if age is None else round(age, 3), 'directions': directions}
 
     def autonomous_gate(self, desired):
-        """Velocity filter for RobotControlService.stream_velocity (autonomous modes only)."""
+        """Velocity filter for RobotControlService.stream_velocity (autonomous modes only).
+
+        Two independent checks: the lidar corridors (when the gate is enabled)
+        and, on a navigation map with keep-out zones, the zones.
+        """
         with self._gate_lock:
-            if not self._armed or not self._gate_settings['enabled']:
+            if not self._armed:
                 return desired
-        state = self.gate_state()
-        if not state['fresh']:
-            result, reasons = (0.0, 0.0, 0.0), ['lidar data stale']
-        else:
-            result, reasons = lidar_gate.apply(desired, state['directions'])
+            enabled = self._gate_settings['enabled']
+            zones = list(self._zones)
+            settings = dict(self._gate_settings)
+        if not enabled and not zones:
+            return desired
+        result, reasons = desired, []
+        if enabled:
+            state = self.gate_state()
+            if not state['fresh']:
+                result, reasons = (0.0, 0.0, 0.0), ['lidar data stale']
+            else:
+                result, reasons = lidar_gate.apply(desired, state['directions'])
+        if zones and (result[0] or result[1]):
+            pose = self.map_pose(ZONE_POSE_MAX_AGE_S)
+            if pose is None:
+                result, more = (0.0, 0.0, result[2]), ['map pose stale (keep-out zones)']
+            else:
+                result, more = keepout.apply(result, pose, zones, settings)
+            reasons = reasons + more
         with self._gate_lock:
             self._last_gate = {'at': time.monotonic(), 'requested': list(desired),
                                'allowed': list(result), 'blocked': reasons}
         return result
+
+    def map_pose(self, max_age):
+        """Newest map -> base_link pose if at most `max_age` seconds old, else None."""
+        pose = self._read_json('pose.json')
+        updated = pose.get('updated_at')
+        if not isinstance(updated, (int, float)) or not 0 <= time.monotonic() - updated <= max_age:
+            return None
+        try:
+            values = {key: float(pose[key]) for key in ('x', 'y', 'yaw')}
+        except (KeyError, TypeError, ValueError):
+            return None
+        return values if all(math.isfinite(v) for v in values.values()) else None
 
     def set_gate_settings(self, values):
         with self._gate_lock:
@@ -292,13 +325,19 @@ class Ros2LidarService:
                     pass
             self._mode = 'off'
             self._map_name = None
+            with self._gate_lock:
+                self._zones = []
             if mode == 'mapping':
                 self._launch('slam', self._ros2_launch('mapping.launch.py'))
             elif mode == 'navigation':
                 x, y, yaw = initial_pose
+                zones = self.load_zones(map_name)
+                nav_yaml = self._write_nav_map(map_yaml, zones)
+                with self._gate_lock:
+                    self._zones = zones
                 self._launch('slam', self._ros2_launch(
-                    'navigation.launch.py', map=str(map_yaml), initial_x=repr(float(x)),
-                    initial_y=repr(float(y)), initial_yaw=repr(float(yaw))))
+                    'navigation.launch.py', map=str(map_yaml), nav_map=str(nav_yaml),
+                    initial_x=repr(float(x)), initial_y=repr(float(y)), initial_yaw=repr(float(yaw))))
                 self._map_name = map_name
             self._mode = mode
             if mode == 'navigation' and auto_localize:
@@ -358,6 +397,7 @@ class Ros2LidarService:
             with self._gate_lock:
                 self._armed = False
                 self._last_gate = None
+                self._zones = []
             self._stop_processes()
             if self._directory is not None:
                 self._directory.cleanup()
@@ -411,15 +451,135 @@ class Ros2LidarService:
             result = self._request('save_map', timeout=10.0, path=str(path))
         return {'name': name, 'width': result.get('width'), 'height': result.get('height'), 'maps': self.list_maps()}
 
+    # --- map editing and keep-out zones -------------------------------------------
+    def zones_path(self, name):
+        return self.map_path(name).with_suffix('.zones.json')
+
+    def load_zones(self, name):
+        path = self.zones_path(name)
+        if not path.is_file():
+            return []
+        try:
+            return keepout.normalize_zones(json.loads(path.read_text()).get('zones', []))
+        except (OSError, ValueError, AttributeError) as exc:
+            raise Ros2LidarError('Keep-out zones of %s are unreadable: %s' % (name, exc)) from exc
+
+    def _write_zones(self, name, zones):
+        path = self.zones_path(name)
+        tmp = path.with_name('.%s.tmp' % path.name)
+        tmp.write_text(json.dumps({'zones': zones}, indent=1))
+        os.replace(str(tmp), str(path))
+
+    def _write_nav_map(self, map_yaml, zones):
+        """Planner map: the saved map with every keep-out zone painted as a wall."""
+        try:
+            data = map_files.read_map(map_yaml)
+        except (OSError, ValueError) as exc:
+            raise Ros2LidarError('Map %s is unreadable: %s' % (Path(map_yaml).stem, exc)) from exc
+        if zones and abs(data['origin'][2]) > 1e-6:
+            raise Ros2LidarError('Keep-out zones need a map without a rotated origin.')
+        with self._gate_lock:
+            grow = keepout.planner_grow(self._gate_settings)
+        pixels = keepout.compose(data['pixels'], data['resolution'], data['origin'][0], data['origin'][1],
+                                 zones, grow)
+        nav_yaml = self._path('nav_map.yaml')
+        map_files.write_map(nav_yaml, pixels, data['resolution'], data['origin'])
+        return nav_yaml
+
+    def map_detail(self, name):
+        path = self.map_path(name)
+        if not path.is_file():
+            raise Ros2LidarError('Map not found: %s' % name)
+        try:
+            data = map_files.read_map(path)
+        except (OSError, ValueError) as exc:
+            raise Ros2LidarError('Map %s is unreadable: %s' % (name, exc)) from exc
+        return {'name': name, 'width': data['width'], 'height': data['height'],
+                'resolution': data['resolution'], 'origin_x': data['origin'][0],
+                'origin_y': data['origin'][1], 'origin_yaw': data['origin'][2],
+                'pixels': data['pixels'], 'zones': self.load_zones(name)}
+
+    def save_map_as(self, source, new_name, pixels, zones=None):
+        """Save an edited copy of `source` as a new map; `source` is never changed."""
+        target = self.map_path(new_name)
+        detail = self.map_detail(source)
+        if target.exists():
+            raise Ros2LidarError('A map named %s already exists; choose a new name.' % new_name)
+        if pixels.shape != (detail['height'], detail['width']):
+            raise Ros2LidarError('The edited map has a different size from %s.' % source)
+        try:
+            zones = detail['zones'] if zones is None else keepout.normalize_zones(zones)
+        except keepout.KeepoutError as exc:
+            raise Ros2LidarError(str(exc)) from exc
+        self.maps_directory.mkdir(parents=True, exist_ok=True)
+        map_files.write_map(target, pixels, detail['resolution'],
+                            (detail['origin_x'], detail['origin_y'], detail['origin_yaw']))
+        if zones:
+            self._write_zones(new_name, zones)
+        return {'name': new_name, 'maps': self.list_maps()}
+
+    def set_zones(self, name, zones):
+        """Save a map's keep-out zones; on the active map they apply at once."""
+        if not self.map_path(name).is_file():
+            raise Ros2LidarError('Map not found: %s' % name)
+        try:
+            zones = keepout.normalize_zones(zones)
+        except keepout.KeepoutError as exc:
+            raise Ros2LidarError(str(exc)) from exc
+        with self._lock:
+            self._write_zones(name, zones)
+            active = self._mode == 'navigation' and self._map_name == name
+            warning = None
+            if active:
+                # The Hub gate applies the new zones immediately; Nav2's planner
+                # map follows once map_server has reloaded it.
+                with self._gate_lock:
+                    self._zones = zones
+                try:
+                    nav_yaml = self._write_nav_map(self.map_path(name), zones)
+                    self._request('reload_nav_map', path=str(nav_yaml))
+                except (Ros2LidarError, OSError, ValueError) as exc:
+                    warning = 'Zones saved and enforced by the Hub, but the planner map was not reloaded: %s' % exc
+        return {'name': name, 'zones': zones, 'active': active, 'warning': warning}
+
+    def delete_map(self, name):
+        path = self.map_path(name)
+        with self._lock:
+            if self._map_name == name and self._mode == 'navigation':
+                raise Ros2LidarError('Stop navigation on %s before deleting it.' % name)
+            if not path.is_file():
+                raise Ros2LidarError('Map not found: %s' % name)
+            image = None
+            try:
+                image = map_files.read_yaml(path)['image']
+            except (OSError, ValueError):
+                pass
+            path.unlink()
+            for extra in ([path.parent / image] if image and '/' not in image else []) + [self.zones_path(name)]:
+                try:
+                    extra.unlink()
+                except FileNotFoundError:
+                    pass
+        return {'maps': self.list_maps()}
+
     def map_png(self):
         path = self._path('map.png')
         return path if path is not None and path.is_file() else None
 
     # --- navigation helpers ---------------------------------------------------
+    def goal_in_zone(self, x, y, yaw):
+        with self._gate_lock:
+            zones = list(self._zones)
+            settings = dict(self._gate_settings)
+        return bool(zones) and keepout.footprint_violation(
+            float(x), float(y), float(yaw), zones, keepout.body_points(settings)) > 0
+
     def send_goal(self, x, y, yaw):
         with self._lock:
             if self._mode != 'navigation':
                 raise Ros2LidarError('Select a saved map and start navigation first.')
+        if self.goal_in_zone(x, y, yaw):
+            raise Ros2LidarError('The goal is inside a keep-out zone; pick another goal.')
         return self._request('goal', x=float(x), y=float(y), yaw=float(yaw))
 
     def cancel_goal(self):
@@ -515,6 +675,7 @@ class Ros2LidarService:
         with self._gate_lock:
             last_gate = dict(self._last_gate) if self._last_gate else None
             settings = dict(self._gate_settings)
+            zones = list(self._zones)
         if last_gate:
             last_gate['age_s'] = round(now - last_gate.pop('at'), 2)
         scan, age = self.scan()
@@ -537,6 +698,7 @@ class Ros2LidarService:
             'map': self._read_json('map.json') or None,
             'navigation': self.navigation(),
             'localization': localization,
+            'zones': zones,
             'error': error, 'output': logs[-25:],
         }
         if include_points and scan is not None:

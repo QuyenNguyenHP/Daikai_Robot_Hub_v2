@@ -1152,6 +1152,24 @@ class LidarMapSaveRequest(BaseModel):
     name: str = Field(min_length=1, max_length=40)
 
 
+class KeepoutZone(BaseModel):
+    x0: float
+    y0: float
+    x1: float
+    y1: float
+
+
+class LidarZonesRequest(BaseModel):
+    zones: List[KeepoutZone] = Field(default_factory=list, max_length=50)
+
+
+class LidarMapSaveAsRequest(BaseModel):
+    new_name: str = Field(min_length=1, max_length=40)
+    # base64 of the uint8 pixels, row 0 at the top (0 wall, 205 unknown, 254 free)
+    pixels: str = Field(min_length=4, max_length=22_000_000)
+    zones: _typing38.Optional[List[KeepoutZone]] = Field(default=None, max_length=50)
+
+
 class LidarGateRequest(BaseModel):
     enabled: _typing38.Optional[bool] = None
     front_stop_m: _typing38.Optional[float] = None
@@ -1239,6 +1257,54 @@ def set_lidar_mode(request: Request, payload: LidarModeRequest):
 def save_lidar_map(request: Request, payload: LidarMapSaveRequest):
     try:
         return ros2_lidar(request).save_map(payload.name)
+    except Ros2LidarError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get('/api/robot/lidar/maps/{name}')
+def get_lidar_map(request: Request, name: str):
+    import base64
+    try:
+        detail = ros2_lidar(request).map_detail(name)
+    except Ros2LidarError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    pixels = detail.pop('pixels')
+    return dict(detail, pixels=base64.b64encode(pixels.tobytes()).decode('ascii'))
+
+
+@app.post('/api/robot/lidar/maps/{name}/save-as')
+def save_lidar_map_as(request: Request, name: str, payload: LidarMapSaveAsRequest):
+    # Map files only: no robot command. The source map is never changed.
+    import base64
+    import binascii
+    import numpy as np
+    service = ros2_lidar(request)
+    try:
+        detail = service.map_detail(name)
+        raw = base64.b64decode(payload.pixels, validate=True)
+        if len(raw) != detail['width'] * detail['height']:
+            raise Ros2LidarError('The edited map has a different size from %s.' % name)
+        pixels = np.frombuffer(raw, dtype=np.uint8).reshape(detail['height'], detail['width'])
+        zones = None if payload.zones is None else [zone.dict() for zone in payload.zones]
+        return service.save_map_as(name, payload.new_name, pixels, zones)
+    except (binascii.Error, ValueError) as exc:
+        raise HTTPException(status_code=422, detail='Invalid map pixels: %s' % exc) from exc
+    except Ros2LidarError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.put('/api/robot/lidar/maps/{name}/zones')
+def set_lidar_map_zones(request: Request, name: str, payload: LidarZonesRequest):
+    try:
+        return ros2_lidar(request).set_zones(name, [zone.dict() for zone in payload.zones])
+    except Ros2LidarError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.delete('/api/robot/lidar/maps/{name}')
+def delete_lidar_map(request: Request, name: str):
+    try:
+        return ros2_lidar(request).delete_map(name)
     except Ros2LidarError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
