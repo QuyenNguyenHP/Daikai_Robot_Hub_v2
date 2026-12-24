@@ -314,6 +314,35 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(service.status()['state'], 'Goal reached')
         lidar.cancel_goal.assert_not_called()
 
+    def test_session_trace_records_commands_pose_and_imu_without_changing_them(self):
+        lidar = self.lidar()
+        lidar.navigation.return_value = {'state': 'ACTIVE', 'cmd_vel': {'vx': 0.0, 'vy': 0, 'wz': -0.5, 'age_s': 0.05}}
+        lidar.map_pose.return_value = {'x': 1.0, 'y': 2.0, 'yaw': 1.5708}
+        lidar.last_gate.return_value = {'allowed': [0.0, 0.0, -0.5], 'blocked': []}
+        imu = Mock(return_value={'imu': {'rpy_deg': [0, 0, 42.0], 'gyroscope_rad_s': [0, 0, -0.45]}})
+        controller = Mock(network_interface='test')
+        outputs = []
+
+        def stream(target, *, stop_event, recheck_locomotion):
+            for _ in range(3):
+                outputs.append(target(0.05))
+                time.sleep(0.21)
+        controller.stream_velocity.side_effect = stream
+        service = RobotNavigationService(lidar, controller, imu=imu)
+        service.start(1.0, 2.0, 0.0)
+        service._thread.join(3)
+        self.assertEqual(outputs, [(0.0, 0.0, -0.5)] * 3)
+        trace = service.trace()
+        self.assertEqual(trace['goal'], [1.0, 2.0, 0.0])
+        self.assertEqual(len(trace['samples']), 3)
+        row = trace['samples'][0]
+        self.assertEqual((row['command'], row['nav2'][:2], row['pose'], row['imu']),
+                         ([0.0, 0.0, -0.5], [0.0, -0.5], [1.0, 2.0, 90.0], [42.0, -0.45]))
+        # A failing IMU or lidar read only drops that field.
+        imu.side_effect = RuntimeError('no imu')
+        service._sample(1.0, {'state': 'ACTIVE'}, ZERO, 'x')
+        self.assertNotIn('imu', service.trace()['samples'][-1])
+
     def test_expired_lease_stops_and_cancels_goal(self):
         lidar = self.lidar()
         lidar.navigation.return_value = {'state': 'ACTIVE', 'cmd_vel': {'vx': 0.2, 'vy': 0, 'wz': 0, 'age_s': 0}}

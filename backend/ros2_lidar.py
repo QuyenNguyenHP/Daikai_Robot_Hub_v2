@@ -246,6 +246,10 @@ class Ros2LidarService:
                                'allowed': list(result), 'blocked': reasons}
         return result
 
+    def last_gate(self):
+        with self._gate_lock:
+            return dict(self._last_gate) if self._last_gate else None
+
     def map_pose(self, max_age):
         """Newest map -> base_link pose if at most `max_age` seconds old, else None."""
         pose = self._read_json('pose.json')

@@ -103,7 +103,8 @@ async def lifespan(app: FastAPI):
     # The lidar gate limits autonomous streams only (Auto Walk, Hand Control,
     # Navigation); Console and Teleoperation commands do not use stream_velocity.
     app.state.robot_control.autonomous_gate = app.state.ros2_lidar.autonomous_gate
-    app.state.robot_navigation = RobotNavigationService(app.state.ros2_lidar, app.state.robot_control)
+    app.state.robot_navigation = RobotNavigationService(app.state.ros2_lidar, app.state.robot_control,
+                                                        imu=app.state.robot_imu.status)
     app.state.robot_battery.start()
     app.state.robot_imu.start()
     try:
@@ -1378,6 +1379,12 @@ def navigation_heartbeat(request: Request, payload: NavigationHeartbeatRequest):
         return request.app.state.robot_navigation.heartbeat(payload.lease_token)
     except NavigationError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get('/api/robot/navigation/trace')
+def navigation_trace(request: Request):
+    # Read-only record of the last navigation session (commands, pose, IMU).
+    return request.app.state.robot_navigation.trace()
 
 
 @app.post('/api/robot/navigation/stop')

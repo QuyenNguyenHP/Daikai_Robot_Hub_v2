@@ -8,11 +8,17 @@ RobotControlService.stream_velocity while all of these hold:
 stream_velocity adds the live FSM check, speed limits and the lidar gate.
 A failure or unknown outcome ends the session with a zero command; nothing is
 retried automatically.
+
+Each session keeps a read-only trace (5 Hz): Nav2's command, the command after
+the gate, the Nav2 state, the lidar map pose and the robot IMU yaw/yaw rate.
+Comparing the IMU with the lidar pose shows whether the robot did not move or
+the localization did not follow it. Recording never changes the commands.
 """
 import math
 import secrets
 import threading
 import time
+from collections import deque
 
 ZERO = (0.0, 0.0, 0.0)
 LEASE_SECONDS = 2.0
@@ -20,6 +26,8 @@ CMD_VEL_MAX_AGE = 0.5
 MAX_LINEAR = 0.3
 MAX_TURN = 0.6
 GOAL_TIMEOUT_SECONDS = 600.0
+TRACE_PERIOD = 0.2
+TRACE_SAMPLES = 3000      # 10 minutes at 5 Hz
 FINAL_STATES = {'SUCCEEDED', 'ABORTED', 'REJECTED', 'PREEMPTED', 'RECALLED', 'LOST', 'CANCELLED'}
 
 
@@ -48,9 +56,12 @@ def command_from(navigation, *, now_age_limit=CMD_VEL_MAX_AGE, max_linear=MAX_LI
 
 
 class RobotNavigationService:
-    def __init__(self, lidar, controller):
+    def __init__(self, lidar, controller, imu=None):
         self.lidar = lidar
         self.controller = controller
+        self.imu = imu                       # status() of the shared low-state reader, read only
+        self._trace = deque(maxlen=TRACE_SAMPLES)
+        self._trace_info = {}
         self._lock = threading.Lock()
         self._stop = threading.Event()
         self._thread = None
@@ -108,6 +119,9 @@ class RobotNavigationService:
             self._result = None
             self._velocity = ZERO
             self._goal = [x, y, yaw]
+            self._trace = deque(maxlen=TRACE_SAMPLES)
+            self._trace_info = {'goal': [x, y, yaw], 'max_linear': max_linear, 'max_turn': max_turn,
+                                'started_at': time.time(), 'start_pose': pose and {k: pose.get(k) for k in ('x', 'y', 'yaw')}}
             self._stop.clear()
             self._thread = threading.Thread(target=self._run, args=(max_linear, max_turn),
                                             name='robot-navigation', daemon=True)
@@ -125,8 +139,42 @@ class RobotNavigationService:
             self._lease_at = time.monotonic()
         return self.status()
 
+    def _sample(self, elapsed, navigation, velocity, label):
+        """One trace row. Errors here never affect the session."""
+        row = {'t': round(elapsed, 2), 'state': navigation.get('state'), 'label': label,
+               'command': [round(v, 3) for v in velocity]}
+        command = navigation.get('cmd_vel')
+        if isinstance(command, dict):
+            row['nav2'] = [command.get('vx'), command.get('wz'), command.get('age_s')]
+        try:
+            gate = self.lidar.last_gate()
+            if gate:
+                row['gate'] = {'allowed': gate.get('allowed'), 'blocked': gate.get('blocked')}
+        except Exception:
+            pass
+        try:
+            pose = self.lidar.map_pose(2.0)
+            if pose:
+                row['pose'] = [round(pose['x'], 3), round(pose['y'], 3), round(math.degrees(pose['yaw']), 1)]
+        except Exception:
+            pass
+        if self.imu is not None:
+            try:
+                imu = self.imu().get('imu') or {}
+                row['imu'] = [round(imu['rpy_deg'][2], 1), round(imu['gyroscope_rad_s'][2], 3)]
+            except Exception:
+                pass
+        with self._lock:
+            self._trace.append(row)
+
+    def trace(self):
+        with self._lock:
+            return dict(self._trace_info, state=self._state, error=self._error, result=self._result,
+                        samples=list(self._trace))
+
     def _run(self, max_linear, max_turn):
         started = time.monotonic()
+        last_sample = [-TRACE_PERIOD]
 
         def target(dt):
             with self._lock:
@@ -152,6 +200,10 @@ class RobotNavigationService:
             with self._lock:
                 self._state = label
                 self._velocity = velocity
+            elapsed = time.monotonic() - started
+            if elapsed - last_sample[0] >= TRACE_PERIOD:
+                last_sample[0] = elapsed
+                self._sample(elapsed, navigation, velocity, label)
             return velocity
 
         try:

@@ -124,6 +124,13 @@ navigation mode, a fresh scan, the gate enabled and a map pose younger than
 1 s. Navigation, Auto Walk, Hand Control, Teleoperation and the Development
 handover exclude one another.
 
+Each session keeps a read-only trace at 5 Hz, until the next session starts:
+Nav2's `cmd_vel`, the command sent, the gate result, the Nav2 state, the map
+pose and the robot IMU yaw and yaw rate. It is read with
+`GET /api/robot/navigation/trace`. If the IMU turns but the map pose does not,
+localization lost track. If neither turns while a turn is commanded, the robot
+did not follow the command.
+
 Foxy's Regulated Pure Pursuit caps each command at the measured speed (rf2o
 `/odom`) plus `max_linear_accel × 0.1 s`. The R1 does not step at very low
 speeds, so a small acceleration leaves the measured speed at 0 and the command
