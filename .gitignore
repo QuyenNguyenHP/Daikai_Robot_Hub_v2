@@ -22,3 +22,6 @@ xr_teleop/teleop/teleimager/cam_config_client.yaml
 
 # Lidar SLAM maps are site data saved on the robot
 data/maps/
+
+# Local build output logs
+/build.log
