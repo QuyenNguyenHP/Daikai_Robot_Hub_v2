@@ -22,10 +22,11 @@ COARSE_STEP_M = 0.2
 COARSE_YAW_DEG = 5
 MIN_POINTS = 60
 MAX_RANGE_M = 10.0
-ACCEPT_MEAN_M = 0.06      # mean distance of scan points to walls
-ACCEPT_INLIERS = 0.6      # share of points within INLIER_M of a wall
+ACCEPT_MEAN_M = 0.10      # mean distance of scan points to walls (real maps carry ray noise)
+ACCEPT_INLIERS = 0.7      # share of points within INLIER_M of a wall
 INLIER_M = 0.1
-AMBIGUITY_MARGIN_M = 0.02 # a distinct pose must be at least this much worse
+AMBIGUITY_MARGIN_M = 0.02 # a distinct pose must be at least this much worse ...
+AMBIGUITY_RATIO = 1.5     # ... and at least this many times worse
 DISTINCT_M = 0.6
 DISTINCT_DEG = 25
 
@@ -151,7 +152,8 @@ class Matcher:
             result['reason'] = ('Scan does not fit the map well enough (mean %.2f m, %d%% of points on walls). '
                                 'Check that this is the right map, or set the pose by hand.'
                                 % (best['mean_m'], round(best['inliers'] * 100)))
-        elif rival is not None and rival['mean_m'] - best['mean_m'] < AMBIGUITY_MARGIN_M:
+        elif rival is not None and (rival['mean_m'] - best['mean_m'] < AMBIGUITY_MARGIN_M
+                                    or rival['mean_m'] < AMBIGUITY_RATIO * best['mean_m']):
             result['ok'] = False
             result['reason'] = ('Two different poses fit almost equally well (the room looks symmetric). '
                                 'Set the pose by hand, or turn the robot so more distinctive walls are visible.')

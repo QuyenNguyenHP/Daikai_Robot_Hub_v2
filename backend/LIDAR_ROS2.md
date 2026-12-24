@@ -119,10 +119,10 @@ free position on a 0.2 m grid and every heading in 5° steps by the mean
 distance of the scan points to walls. The best poses are refined to 0.05 m and
 1°. The pose is sent to amcl as `/initialpose` only when:
 
-- the mean distance is at most 6 cm and at least 60% of the points lie within
-  10 cm of a wall,
-- no clearly different pose (more than 0.6 m or 25° away) fits within 2 cm of
-  it.
+- the mean distance is at most 10 cm and at least 70% of the points lie within
+  10 cm of a wall (real maps carry ray noise, so a correct fit is often 4–7 cm),
+- every clearly different pose (more than 0.6 m or 25° away) fits at least
+  2 cm and 1.5 times worse.
 
 Otherwise it refuses with the reason, for example in a symmetric room. The
 search runs as a separate process (about 5 s on the Orin for a 22 × 13 m map),

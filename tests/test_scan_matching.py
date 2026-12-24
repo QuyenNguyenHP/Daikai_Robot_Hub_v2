@@ -48,6 +48,19 @@ class ScanMatchingTests(unittest.TestCase):
                 error = math.degrees(math.atan2(math.sin(result['yaw'] - yaw), math.cos(result['yaw'] - yaw)))
                 self.assertLess(abs(error), 4)
 
+    def test_noisy_scan_with_clutter_still_localizes(self):
+        occupied, free = room(8.0, 5.0, features=[(2.0, 3.5, 2.3, 5.0), (5.5, 0.0, 6.5, 1.2)])
+        x, y, yaw = 4.0, 2.0, math.radians(175)
+        rng = np.random.default_rng(1)
+        points = simulate(occupied, x, y, yaw)
+        points = points + rng.normal(0.0, 0.03, points.shape)
+        clutter = rng.uniform(-1.0, 1.0, (len(points) // 10, 2))  # people and chairs: 10% stray points
+        result = Matcher(occupied, free, RES, 0.0, 0.0).match(np.vstack([points, clutter]))
+        self.assertTrue(result['ok'], result)
+        self.assertLess(math.hypot(result['x'] - x, result['y'] - y), 0.15)
+        error = math.degrees(math.atan2(math.sin(result['yaw'] - yaw), math.cos(result['yaw'] - yaw)))
+        self.assertLess(abs(error), 4)
+
     def test_symmetric_room_is_refused(self):
         occupied, free = room(6.0, 4.0)
         result = Matcher(occupied, free, RES, 0.0, 0.0).match(simulate(occupied, 3.0, 2.0, 0.3))
