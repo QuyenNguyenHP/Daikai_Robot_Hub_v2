@@ -11,7 +11,7 @@ def main():
     import torch
     import torchvision
     from ultralytics import YOLOWorld
-    from backend.robot_stereo_detection import RobotStereoDetectionService, _set_model_classes
+    from backend.shared.vision.stereo_detection import RobotStereoDetectionService, _set_model_classes
 
     print("Python:", sys.executable, sys.version)
     print("PyTorch:", torch.__version__, "CUDA:", torch.version.cuda)

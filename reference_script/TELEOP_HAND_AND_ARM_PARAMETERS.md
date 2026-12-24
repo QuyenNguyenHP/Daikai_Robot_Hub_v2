@@ -1,7 +1,7 @@
 # `teleop_hand_and_arm.py` parameters
 
 Quest 3 teleoperation of the Unitree R1_A5 for Robot Hub. The web page
-(Teleoperation → Launch) starts it through `backend/robot_teleoperation.py`;
+(Teleoperation → Launch) starts it through `backend/features/teleoperation/service.py`;
 there is normally no reason to run it by hand.
 
 The script supports a single setup, fixed in the code:

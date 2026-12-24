@@ -3,7 +3,7 @@
 
 class R1LocoClientWrapper:
     """Velocity commands for Unitree R1 locomotion (sport service, R1 LocoClient)."""
-    # Defaults match the Robot Hub Console buttons (backend/robot_control.py:
+    # Defaults match the Robot Hub Console buttons (backend/shared/control/service.py:
     # LINEAR_SPEED, LATERAL_SPEED, TURN_SPEED_RAD_S). Robot Hub passes those
     # values on the command line, so the Console settings stay the source.
     MAX_VX, MAX_VY, MAX_VYAW, DEADZONE = 0.5, 0.4, 1.0, 0.12

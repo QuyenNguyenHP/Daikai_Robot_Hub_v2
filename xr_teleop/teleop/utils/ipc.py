@@ -5,7 +5,7 @@ import logging_mp
 logger_mp = logging_mp.getLogger(__name__)
 
 """
-IPC between Robot Hub (backend/robot_teleoperation.py) and the teleop process.
+IPC between Robot Hub (backend/features/teleoperation/service.py) and the teleop process.
 
 Requests (REQ -> REP, ipc://@xr_teleoperate_data.ipc):
     {"reqid": <unique id>, "cmd": "CMD_START"}   start tracking

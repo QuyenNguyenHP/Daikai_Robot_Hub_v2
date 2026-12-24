@@ -35,10 +35,10 @@ After initialization, sampled batches for the revised setup typically took appro
 
 Relevant files:
 
-- [telemetry_subscriber.py](telemetry_subscriber.py): native DDS `History.KeepLast(1)` / `Reliability.BestEffort`, read from a polling thread.
-- [robot_imu.py](robot_imu.py): latest-sample telemetry at 20 Hz.
-- [robot_development.py](robot_development.py): latest-sample LowState/LowCmd handover observers at 20 Hz; reader cleanup during shutdown.
-- [robot_control.py](robot_control.py): separate status-read and command RPC clients; background polling does not hold the movement lock; read-only action discovery has its own lock.
+- [infrastructure/dds/telemetry_subscriber.py](infrastructure/dds/telemetry_subscriber.py): native DDS `History.KeepLast(1)` / `Reliability.BestEffort`, read from a polling thread.
+- [shared/telemetry/imu.py](shared/telemetry/imu.py): latest-sample telemetry at 20 Hz.
+- [features/development/service.py](features/development/service.py): latest-sample LowState/LowCmd handover observers at 20 Hz; reader cleanup during shutdown.
+- [shared/control/service.py](shared/control/service.py): separate status-read and command RPC clients; background polling does not hold the movement lock; read-only action discovery has its own lock.
 
 For backend monitoring, retain only the newest sample in native DDS and poll at `interval=0.05`. Throttling a Python callback after every sample has already been deserialized does not provide the same protection. These rules concern backend monitoring, not the real-time C++ robot controller.
 
@@ -48,7 +48,7 @@ Keep subscriptions bounded in number and close them on shutdown. Restarting the 
 
 ## Regression checks
 
-The ROS2 RealSense path (`ros2_camera.py`, `ros2_worker.py`) runs ROS/MediaPipe
+The ROS2 RealSense path (`shared/camera/ros2_camera.py`, `shared/camera/ros2_worker.py`) runs ROS/MediaPipe
 in separate subprocesses and defaults to ROS domain 42. It must not initialize
 ROS in the shared Unitree process. ROS sensor readers use BestEffort/KeepLast(1),
 and conversion polls the newest image at 20 Hz for 15 FPS camera profiles or
@@ -63,7 +63,7 @@ check. Synthetic transport/model success does not establish USB performance or
 sustained Unitree responsiveness on Jetson; repeat the hardware read-only checks
 below with the camera and recognition active before physical use.
 
-The ROS2 lidar path (`ros2_lidar.py`, `ros2_lidar_worker.py`) runs sllidar, rf2o,
+The ROS2 lidar path (`features/lidar_slam/service.py`, `features/lidar_slam/worker.py`) runs sllidar, rf2o,
 slam_toolbox and Nav2 in separate subprocesses in the camera's local ROS domain.
 The lidar gate called inside `stream_velocity` only reads the newest scan file and
 takes a short lock of its own, never the lidar lifecycle lock, and never an RPC.

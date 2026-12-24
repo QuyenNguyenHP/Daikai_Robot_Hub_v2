@@ -18,7 +18,7 @@ from rclpy.node import Node
 from rclpy.qos import qos_profile_sensor_data
 from sensor_msgs.msg import CameraInfo, Image
 
-from backend.ros2_camera import Ros2CameraService, Ros2Capture, TOPICS
+from backend.shared.camera.ros2_camera import TOPICS, Ros2CameraService, Ros2Capture
 
 
 class SyntheticCamera(Node):

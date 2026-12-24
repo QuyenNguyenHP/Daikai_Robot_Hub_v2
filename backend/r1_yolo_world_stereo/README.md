@@ -1,6 +1,6 @@
 # Web integration and Jetson GPU setup
 
-The Object Distance tab uses `backend/robot_stereo_detection.py`, with REST
+The Object Distance tab uses `backend/shared/vision/stereo_detection.py`, with REST
 start/stop/class controls, WebSocket status, and two MJPEG monitors. The copied
 calibration, YOLO-World weights and cached CLIP weights are resolved relative
 to this directory. Confirm that the calibration belongs to your camera pair.

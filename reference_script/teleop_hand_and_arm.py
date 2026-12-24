@@ -1,6 +1,6 @@
 """Quest 3 teleoperation of Unitree R1_A5 for Robot Hub.
 
-Launched by backend/robot_teleoperation.py (cwd: xr_teleop/teleop). Fixed setup:
+Launched by backend/features/teleoperation/service.py (cwd: xr_teleop/teleop). Fixed setup:
   * R1_A5 arms, custom ST3215 grippers on one serial bus (right; optional
     left), each closed at rest and opened by pulling the trigger on that side,
     Quest controllers and up to two video feeds from the teleimager server;

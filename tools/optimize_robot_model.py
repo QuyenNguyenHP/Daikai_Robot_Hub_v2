@@ -18,7 +18,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--faces', type=int, default=80000)
     args = parser.parse_args()
-    source = ROOT / 'R1_full_robot.stl'
+    source = ROOT / 'assets' / 'R1_full_robot.stl'
     target = ROOT / 'frontend/src/assets/r1-monitor.glb'
     mesh = trimesh.load_mesh(source, process=True)
     reduced = mesh.simplify_quadric_decimation(face_count=args.faces, aggression=5)

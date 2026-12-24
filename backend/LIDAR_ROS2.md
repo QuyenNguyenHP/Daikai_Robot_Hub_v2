@@ -21,10 +21,10 @@ default 42, localhost only). The Unitree backend process does not import
 
 | Process | Started by | Content |
 | --- | --- | --- |
-| `driver` | Start lidar | [lidar.launch.py](ros2_lidar/lidar.launch.py): `sllidar_node` → `/scan`, static TF `base_link → laser`, `rf2o_laser_odometry` (`/scan_filtered` → `/odom`, TF `odom → base_link`) |
-| `worker` | Start lidar | [ros2_lidar_worker.py](ros2_lidar_worker.py): `/scan` → `/scan_filtered` (self-filter), scan/pose/map/plan/cmd_vel to `/dev/shm`, requests from the backend |
-| `slam` | Start mapping | [mapping.launch.py](ros2_lidar/mapping.launch.py): `slam_toolbox` online async (`map → odom`, `/map`) |
-| `slam` | Navigate on map | [navigation.launch.py](ros2_lidar/navigation.launch.py): `map_server` (clean map, `/map`) + `amcl` (`map → odom`), `nav_map_server` (map with keep-out zones, `/nav_map`, read by the global costmap), `controller_server` (Regulated Pure Pursuit), `planner_server` (NavFn), `recoveries_server` (Wait only), `bt_navigator`, lifecycle managers |
+| `driver` | Start lidar | [lidar.launch.py](features/lidar_slam/launch/lidar.launch.py): `sllidar_node` → `/scan`, static TF `base_link → laser`, `rf2o_laser_odometry` (`/scan_filtered` → `/odom`, TF `odom → base_link`) |
+| `worker` | Start lidar | [features/lidar_slam/worker.py](features/lidar_slam/worker.py): `/scan` → `/scan_filtered` (self-filter), scan/pose/map/plan/cmd_vel to `/dev/shm`, requests from the backend |
+| `slam` | Start mapping | [mapping.launch.py](features/lidar_slam/launch/mapping.launch.py): `slam_toolbox` online async (`map → odom`, `/map`) |
+| `slam` | Navigate on map | [navigation.launch.py](features/lidar_slam/launch/navigation.launch.py): `map_server` (clean map, `/map`) + `amcl` (`map → odom`), `nav_map_server` (map with keep-out zones, `/nav_map`, read by the global costmap), `controller_server` (Regulated Pure Pursuit), `planner_server` (NavFn), `recoveries_server` (Wait only), `bt_navigator`, lifecycle managers |
 
 **Self-filter.** The worker sets returns inside the robot box to infinity
 before SLAM, amcl and the costmaps see the scan. The default box is the gate
@@ -56,7 +56,7 @@ amcl's recovery (random particle injection), which runs when the scan fit drops
 (fast turns blur the head-height scan). Recovery is therefore off
 (`recovery_alpha_fast/slow: 0.0`); use Auto localize to re-localize.
 
-**Behaviour tree.** [navigate_no_spin.xml](ros2_lidar/config/navigate_no_spin.xml)
+**Behaviour tree.** [navigate_no_spin.xml](features/lidar_slam/launch/config/navigate_no_spin.xml)
 replans at 1 Hz. Its recovery only clears costmaps and waits. There is no
 autonomous Spin or BackUp. After 4 failed recoveries, or 20 s without
 progress, the goal ends as ABORTED.
@@ -102,7 +102,7 @@ The **Map editor & keep-out zones** panel on the Lidar page opens a saved map
   the source map is never changed. The zones are copied with it.
 - **Keep-out zones** are axis-aligned rectangles in the map frame, stored next
   to the map as `NAME.zones.json` (`PUT /maps/{name}/zones`, at most 50, each
-  at least 5 cm per side). Logic: [keepout.py](keepout.py).
+  at least 5 cm per side). Logic: [features/lidar_slam/keepout.py](features/lidar_slam/keepout.py).
   - **Nav2.** Navigate on map writes a planner copy of the map with each zone
     grown by the larger body half-size plus 0.10 m and painted as wall. It is
     served by `nav_map_server` on `/nav_map`, which the global costmap reads,
@@ -187,7 +187,7 @@ with the button. A mode change or Stop lidar while it waits cancels it, so a
 pose found on one map is never applied to another. The state is in the
 status as `localization` (`waiting`, `running`, `ok` or `failed`).
 
-[scan_matching.py](scan_matching.py) finds the robot pose on the active map
+[features/lidar_slam/scan_matching.py](features/lidar_slam/scan_matching.py) finds the robot pose on the active map
 from the newest scan. It builds a distance-to-wall field, then scores every
 free position on a 0.2 m grid and every heading in 5° steps by the mean
 distance of the scan points to walls. The best poses are refined to 0.05 m and
