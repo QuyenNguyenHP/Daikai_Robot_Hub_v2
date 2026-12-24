@@ -49,8 +49,12 @@ navigation session ends and the goal is cancelled. Press Navigate on map again.
 The launch may write a core file (up to 1 GiB, at the kernel `core_pattern`,
 `/tmp/core.%e.%p` on the Orin), for a backtrace:
 `gdb /opt/ros/foxy/lib/nav2_amcl/amcl /tmp/core.amcl.<pid> -batch -ex bt`.
-On 2026-12-24, amcl segfaulted three times, each soon after in-place turns at
-0.9 rad/s and 0.4 m/s started. It never did at the earlier low speeds.
+On 2026-12-24, amcl segfaulted several times, each soon after in-place turns
+at 0.9 rad/s started. The core dump showed the crash in
+`AmclNode::uniformPoseGenerator`, called from `pf_update_resample`. That is
+amcl's recovery (random particle injection), which runs when the scan fit drops
+(fast turns blur the head-height scan). Recovery is therefore off
+(`recovery_alpha_fast/slow: 0.0`); use Auto localize to re-localize.
 
 **Behaviour tree.** [navigate_no_spin.xml](ros2_lidar/config/navigate_no_spin.xml)
 replans at 1 Hz. Its recovery only clears costmaps and waits. There is no

@@ -194,6 +194,9 @@ class LaunchFileTests(unittest.TestCase):
         self.assertEqual(global_costmap['map_topic'], '/nav_map')
         self.assertEqual(global_costmap['static_layer']['map_topic'], '/nav_map')
         self.assertNotIn('map_topic', config['amcl']['ros__parameters'])
+        # amcl recovery segfaults on Foxy (uniformPoseGenerator): keep it off.
+        self.assertEqual(config['amcl']['ros__parameters']['recovery_alpha_fast'], 0.0)
+        self.assertEqual(config['amcl']['ros__parameters']['recovery_alpha_slow'], 0.0)
 
 
 if __name__ == '__main__':
