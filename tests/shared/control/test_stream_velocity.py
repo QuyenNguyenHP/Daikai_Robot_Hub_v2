@@ -1,12 +1,12 @@
+"""Shared velocity stream used by navigation. Mocked clients, no robot motion."""
 import threading
 import unittest
 from unittest.mock import Mock, patch
 
-from backend.features.robot_navigation.auto_walk import RobotAutoWalkService
 from backend.shared.control.service import RobotControlError, RobotControlService
 
 
-class ContinuousWalkTests(unittest.TestCase):
+class StreamVelocityTests(unittest.TestCase):
     def test_command_horizon_bridges_rpc_latency_and_zero_overrides_it(self):
         service = RobotControlService(network_interface='test')
         client = Mock()
@@ -30,24 +30,6 @@ class ContinuousWalkTests(unittest.TestCase):
             self.assertLess(sent[index][0], sent[index - 1][0] + sent[index - 1][1][3])
         self.assertEqual(sent[3][1][:3], (0, 0, 0))
         self.assertEqual(sent[-1][1][:3], (0, 0, 0))
-
-    def test_forward_budget_completes_without_per_step_stop(self):
-        detector, controller = Mock(), Mock()
-        frame = dict(frame_sequence=0, depth_frame_sequence=0, connected=True,
-                     last_frame_age_seconds=0, obstacle_distance_m=2.0)
-        detector.status.side_effect = lambda: dict(frame)
-        walk = RobotAutoWalkService(detector, controller)
-        walk._settings['forward_steps'] = 1
-        def stream(target, *, stop_event):
-            for sequence in range(1, 5):
-                frame.update(frame_sequence=sequence, depth_frame_sequence=sequence)
-                self.assertGreater(target(0.25)[0], 0)
-            self.assertIsNone(target(0.25))
-        controller.stream_velocity.side_effect = stream
-        walk._run()
-        self.assertEqual(walk.status()['event']['type'], 'complete')
-        controller.stream_velocity.assert_called_once()
-        controller.execute_velocity.assert_not_called()
 
     def test_refreshes_without_zero_between_updates_and_stops_at_end(self):
         service = RobotControlService(network_interface='test')
@@ -92,45 +74,23 @@ class ContinuousWalkTests(unittest.TestCase):
             self.assertEqual(client.SetVelocity.call_args.args[:3], (0, 0, 0))
             self.assertFalse(service.status()['busy'])
 
-    def test_live_depth_obstacle_invalid_and_stale_frames(self):
-        detector, controller = Mock(), Mock()
-        frame = dict(frame_sequence=0, depth_frame_sequence=0, connected=True,
-                     last_frame_age_seconds=0, obstacle_distance_m=2.0)
-        detector.status.side_effect = lambda: dict(frame)
-        walk = RobotAutoWalkService(detector, controller)
-        results = []
-        def stream(target, *, stop_event):
-            for sequence, distance, age in [(1, 2.0, 0), (2, 2.0, 0),
-                                             (3, 0.2, 0), (4, None, 0),
-                                             (5, 2.0, 1), (6, 2.0, 0)]:
-                frame.update(frame_sequence=sequence, depth_frame_sequence=sequence,
-                             obstacle_distance_m=distance, last_frame_age_seconds=age)
-                results.append(target(0.05))
-            stop_event.set()
-        controller.stream_velocity.side_effect = stream
-        walk._run()
-        self.assertGreater(results[0][0], 0)  # first fresh frame, no 8-frame gate
-        self.assertEqual(results[0], results[1])
-        self.assertEqual(results[2][0], 0)
-        self.assertLess(results[2][2], 0)
-        self.assertEqual(results[3], (0, 0, 0))
-        self.assertEqual(results[4], (0, 0, 0))
-        self.assertGreater(results[5][0], 0)
-        detector.release_depth_consumer.assert_called_once_with('autonomous_walk')
-
-    def test_frozen_sequence_stops_even_when_reported_age_is_zero(self):
-        detector, controller = Mock(), Mock()
-        frame = dict(frame_sequence=0, depth_frame_sequence=0, connected=True,
-                     last_frame_age_seconds=0, obstacle_distance_m=2.0)
-        detector.status.side_effect = lambda: dict(frame)
-        walk = RobotAutoWalkService(detector, controller)
+    def test_periodic_live_fsm_failure_sends_final_zero_and_no_motion_retry(self):
+        service = RobotControlService(network_interface='test')
+        client = Mock()
+        client.SetVelocity.return_value = 0
+        event = threading.Event()
         clock = [0.0]
-        def stream(target, *, stop_event):
-            frame.update(frame_sequence=1, depth_frame_sequence=1)
-            self.assertGreater(target(0)[0], 0)
-            clock[0] = 0.6
-            self.assertEqual(target(0.05), (0, 0, 0))
-            stop_event.set()
-        controller.stream_velocity.side_effect = stream
-        with patch('backend.features.robot_navigation.auto_walk.time.monotonic', side_effect=lambda: clock[0]):
-            walk._run()
+        event.wait = lambda delay: clock.__setitem__(0, clock[0] + 0.6)
+        with patch.object(service, '_client_instance', return_value=client), \
+             patch.object(service, '_require_arm_ready'), \
+             patch.object(service, '_require_locomotion', side_effect=[None, RobotControlError('FSM timeout')]) as check, \
+             patch('backend.shared.control.service.time.monotonic', side_effect=lambda: clock[0]):
+            with self.assertRaises(RobotControlError):
+                service.stream_velocity(lambda dt: (0.2, 0, 0), stop_event=event, recheck_locomotion=True)
+        self.assertEqual(check.call_count, 2)
+        self.assertEqual(client.SetVelocity.call_args.args[:3], (0.0, 0.0, 0.0))
+        self.assertFalse(service.status()['busy'])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -97,11 +97,11 @@ The Unitree SDK is an optional external dependency and is loaded only when robot
 
 ## 5. Camera Perception and Robot Navigation
 
-Console Vision and depth-based Robot Navigation share a camera pipeline.
+Console Vision and Robot Navigation share one ROS2 camera node.
 RealSense D415 over ROS2 is the default source. Robot stereo over RTP is also
-selectable. Hand Control subscribes to the RealSense RGB topic.
+selectable for Console Vision.
 
-### RealSense ROS2 and MediaPipe
+### RealSense ROS2
 
 - **`realsense2_camera` and librealsense** own the RealSense USB connection.
   ROS2 publishes native RGB and, in depth profiles, aligned depth with
@@ -117,24 +117,10 @@ selectable. Hand Control subscribes to the RealSense RGB topic.
   calibration before publishing the newest image bundle through atomic
   local files, using `/dev/shm` when available. Bridge polling, sensor FPS,
   fresh RGB/depth pair rate, and inference FPS measure different stages.
-- **MediaPipe Tasks Gesture Recognizer** processes the latest RGB frame in
-  a separate worker at up to 30 Hz. The canned model handles standard
-  gestures. A landmark geometry check adds index-down recognition using
-  the direction of the index finger in the image and the bend of the other
-  fingers. Results with source timestamps go to `/hand_gesture/result`
-  as JSON in `std_msgs/String`. The annotated preview uses
-  `/hand_gesture/image`.
-- **The gesture controller** accepts the first valid detection without a
-  hold interval. It keeps the accepted direction through fresh no-hand
-  frames and clears it on a stop gesture or invalid perception. Hardware
-  enable requires live ROS2 RGB and fresh confirmation of FSM `811`.
-  The shared velocity controller applies motion limits and passes through
-  zero when reversing. Camera results expire after 0.4 seconds, and the
-  browser lease expires after 2 seconds without a heartbeat.
 
 The PC setup uses ROS2 Jazzy. The Jetson Orin Nano JetPack 5 setup uses
-ROS2 Foxy with Python 3.8, the RealSense 4.51 driver, and a separate ARM64
-MediaPipe environment. On that Jetson profile the driver requests 424×240
+ROS2 Foxy with Python 3.8 and the RealSense 4.51 driver. On that Jetson profile
+the driver requests 424×240
 RGB and 480×270 raw depth at 15 or 30 FPS. Depth is aligned to RGB, and
 infrared and point cloud are disabled to reduce load. The RGB-only profile
 requests 640×480 at 30 FPS. See the [ROS2 setup and topic reference](backend/ROS2.md)
@@ -142,13 +128,13 @@ and [DDS responsiveness notes](backend/DDS_RESPONSIVENESS.md).
 
 ### Depth-based navigation
 
-Obstacle avoidance uses metric depth in the travel corridor and counts
-elapsed forward-command seconds. Marker following uses OpenCV ArUco
-`DICT_4X4_50`, ID `0`, and metric depth sampled at the marker to estimate
-distance. The selected follow distance is independent of the marker's
-printed side length. These modes require depth when using RealSense.
-See the [navigation loop](backend/features/robot_navigation/auto_walk.py) and
-[marker detector](backend/shared/vision/marker.py).
+Nav2 plans on a saved lidar map. A separate ROS2 process turns aligned D415
+depth into obstacles: it finds the floor, keeps points above it, remembers them
+after they leave the picture, and publishes them to a costmap layer of their
+own. The Hub gate checks the same obstacles before a velocity reaches the robot.
+See [the obstacle logic](backend/features/robot_navigation/depth_obstacles.py),
+[the detour of drawn paths](backend/features/robot_navigation/detour.py) and
+[LIDAR_ROS2.md](backend/LIDAR_ROS2.md).
 
 ### Robot stereo and YOLO-World
 
@@ -364,8 +350,7 @@ The vision API includes `/api/robot/stereo/status`,
 `/api/robot/stereo/start`, `/api/robot/stereo/stop`,
 `/api/robot/stereo/classes`, `/api/robot/stereo/ws`, and live MJPEG streams.
 The camera lifecycle uses `/api/robot/ros2/start` and
-`/api/robot/ros2/stop`. The Hand Control UI enables recognition and movement
-through `/api/robot/hand-control/enable`.
+`/api/robot/ros2/stop`. Navigation uses `/api/robot/navigation/*`.
 
 ## 8. Deployment and Operating Environment
 
@@ -395,7 +380,6 @@ and [RealSense ROS2 configuration](backend/ROS2.md).
 | `.npz` | Compressed NumPy face embeddings |
 | `.onnx` | Pretrained face detection and recognition models |
 | `.pt` | YOLO-World and CLIP PyTorch model weights |
-| `.task` | MediaPipe gesture recognizer model |
 | `.jpg` / `.png` | Face samples and frontend image assets |
 | `.md` | Project documentation |
 

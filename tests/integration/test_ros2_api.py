@@ -1,8 +1,7 @@
-"""API defaults, motion ownership and nonblocking guards; all services mocked."""
+"""Motion ownership between navigation and other commands; all services mocked."""
 import threading
 import unittest
 from contextlib import contextmanager
-from types import SimpleNamespace
 from unittest.mock import Mock
 
 from fastapi.testclient import TestClient
@@ -26,113 +25,64 @@ def state(**values):
 
 
 class Ros2ApiTests(unittest.TestCase):
-    def test_hand_enable_starts_recognition_and_hardware_together(self):
-        services = self.services()
-        with state(**services):
-            response = TestClient(app).post('/api/robot/hand-control/enable', json={})
-            self.assertEqual(response.status_code, 200)
-            services['robot_control'].confirm_hand_control_mode.assert_called_once()
-            services['ros2_camera'].start_gesture.assert_called_once()
-            services['robot_gesture'].start.assert_called_once_with(dry_run=False, required_fsm_id=811, linear_speed=0.4, turn_speed=0.4)
-
-    def test_hand_enable_rejects_camera_off_or_wrong_live_fsm(self):
-        from backend.shared.control.service import RobotControlStateError
-        for camera_off in (True, False):
-            services = self.services()
-            if camera_off:
-                services['ros2_camera'].status.return_value = {'connected': False}
-            else:
-                services['robot_control'].confirm_hand_control_mode.side_effect = RobotControlStateError('FSM 816')
-            with state(**services):
-                self.assertEqual(TestClient(app).post('/api/robot/hand-control/enable', json={}).status_code, 409)
-                services['ros2_camera'].start_gesture.assert_not_called()
-                services['robot_gesture'].start.assert_not_called()
-
-    def test_hand_enable_cleans_up_recognition_after_start_failure(self):
-        from backend.features.robot_navigation.gesture import GestureControlError
-        services = self.services()
-        services['robot_gesture'].start.side_effect = GestureControlError('Camera became stale')
-        with state(**services):
-            self.assertEqual(TestClient(app).post('/api/robot/hand-control/enable', json={}).status_code, 409)
-            services['ros2_camera'].stop_gesture.assert_called_once()
-
-    def services(self, gesture_running=False):
-        gesture, camera, controller, walk, teleop, development = [Mock() for _ in range(6)]
-        gesture.status.return_value = {'running': gesture_running}
-        gesture.start.return_value = {'running': True, 'dry_run': True, 'lease_token': 'test-lease-token-12345'}
-        gesture.stop.return_value = {'running': True, 'stop_requested': True}
+    def services(self, navigating=False):
+        navigation, camera, lidar, controller, teleop, development = [Mock() for _ in range(6)]
+        navigation.status.return_value = {'running': navigating}
         camera.status.return_value = {'running': True, 'connected': True}
-        camera.gesture.return_value = {}
-        walk.status.return_value = teleop.status.return_value = {'running': False}
+        teleop.status.return_value = {'running': False}
         controller.status.return_value = {'busy': False, 'polishing_active': False}
+        lidar.depth.calibrate.return_value = {'height_m': 1.3}
+        lidar.depth.set_forward.return_value = {'forward_m': 0.1}
         development.switcher = None
-        return {'robot_gesture': gesture, 'ros2_camera': camera, 'robot_control': controller,
-                'robot_auto_walk': walk, 'robot_teleoperation': teleop, 'robot_development': development,
+        return {'robot_navigation': navigation, 'ros2_camera': camera, 'robot_control': controller,
+                'ros2_lidar': lidar, 'robot_teleoperation': teleop, 'robot_development': development,
                 'motion_start_lock': threading.Lock(), 'camera_start_lock': threading.Lock()}
 
-    def test_empty_start_defaults_to_dry_run_and_validates_speed(self):
-        services = self.services()
+    def test_other_command_sources_cannot_start_during_navigation(self):
+        services = self.services(navigating=True)
         with state(**services):
             client = TestClient(app)
-            self.assertEqual(client.post('/api/robot/gesture-control/start', json={}).status_code, 200)
-            services['robot_gesture'].start.assert_called_once_with(dry_run=True, linear_speed=0.2, turn_speed=0.4)
-            self.assertEqual(client.post('/api/robot/gesture-control/start', json={'linear_speed': 9}).status_code, 422)
-            services['robot_control'].execute.assert_not_called()
-
-    def test_start_rejected_when_walking_or_teleoperating(self):
-        for key in ('robot_auto_walk', 'robot_teleoperation'):
-            services = self.services()
-            services[key].status.return_value = {'running': True}
-            with state(**services):
-                self.assertEqual(TestClient(app).post('/api/robot/gesture-control/start', json={}).status_code, 409)
-                services['robot_gesture'].start.assert_not_called()
-
-    def test_motion_start_contention_is_rejected_without_queueing(self):
-        services = self.services()
-        with state(**services), services['motion_start_lock']:
-            self.assertEqual(TestClient(app).post('/api/robot/gesture-control/start', json={}).status_code, 409)
-            services['robot_gesture'].start.assert_not_called()
-
-    def test_other_command_sources_cannot_start_during_gesture_control(self):
-        services = self.services(gesture_running=True)
-        with state(**services):
-            client = TestClient(app)
-            for path, body in [('/api/robot/auto-walk/start', {}),
-                               ('/api/robot/teleoperation/start', {}),
+            for path, body in [('/api/robot/teleoperation/start', {}),
                                ('/api/robot/arm-actions/execute', {'action_id': 26}),
+                               ('/api/robot/manual-arm', {'action': 'apply'}),
                                ('/api/robot/control', {'action': 'forward'}),
-                               ('/api/development/control', {'action': 'r1_control'})]:
+                               ('/api/development/control', {'action': 'r1_control'}),
+                               ('/api/robot/ros2/stop', {}),
+                               ('/api/robot/lidar/stop', {})]:
                 with self.subTest(path=path):
                     self.assertEqual(client.post(path, json=body).status_code, 409)
-            services['robot_auto_walk'].start.assert_not_called()
             services['robot_teleoperation'].start.assert_not_called()
             services['robot_control'].execute.assert_not_called()
             services['robot_control'].execute_arm_action.assert_not_called()
+            services['robot_control'].manual_arm.assert_not_called()
             services['robot_development'].execute.assert_not_called()
+            services['ros2_camera'].stop.assert_not_called()
 
-    def test_stop_is_available_without_waiting_for_start_lock(self):
-        services = self.services(gesture_running=True)
-        with state(**services), services['motion_start_lock']:
-            result = TestClient(app).post('/api/robot/gesture-control/stop')
-            self.assertEqual(result.status_code, 200)
-            self.assertTrue(result.json()['stop_requested'])
-            services['robot_gesture'].stop.assert_called_once()
-
-    def test_manual_stop_requests_gesture_cancellation(self):
-        services = self.services(gesture_running=True)
+    def test_manual_stop_ends_navigation(self):
+        services = self.services(navigating=True)
         with state(**services):
             result = TestClient(app).post('/api/robot/control', json={'action': 'stop'})
             self.assertEqual(result.status_code, 200)
-            services['robot_gesture'].stop.assert_called_once()
+            self.assertTrue(result.json()['stop_requested'])
+            services['robot_navigation'].stop.assert_called_once()
             services['robot_control'].execute.assert_not_called()
 
-    def test_local_lowlevel_controller_blocks_hardware_gesture_start(self):
-        services = self.services()
-        services['robot_development'].switcher = SimpleNamespace(process=object(), return_pending=False)
-        with state(**services):
-            result = TestClient(app).post('/api/robot/gesture-control/start', json={'dry_run': False})
-            self.assertEqual(result.status_code, 409)
-            services['robot_gesture'].start.assert_not_called()
+    def test_navigation_stop_is_available_without_the_start_lock(self):
+        services = self.services(navigating=True)
+        services['robot_navigation'].stop.return_value = {'stop_requested': True}
+        with state(**services), services['motion_start_lock']:
+            self.assertEqual(TestClient(app).post('/api/robot/navigation/stop').status_code, 200)
+            services['robot_navigation'].stop.assert_called_once()
+
+    def test_depth_mount_changes_are_refused_while_navigating(self):
+        for navigating, code in ((True, 409), (False, 200)):
+            services = self.services(navigating)
+            with state(**services):
+                client = TestClient(app)
+                self.assertEqual(client.post('/api/robot/navigation/depth/calibrate').status_code, code)
+                self.assertEqual(client.post('/api/robot/navigation/depth/mount', json={'forward_m': 0.1}).status_code, code)
+                self.assertEqual(client.post('/api/robot/navigation/depth/mount', json={'forward_m': 3}).status_code, 422)
+            self.assertEqual(services['ros2_lidar'].depth.calibrate.call_count, 0 if navigating else 1)
 
     def test_readonly_status_never_starts_nodes_or_robot_commands(self):
         services = self.services()
@@ -141,6 +91,9 @@ class Ros2ApiTests(unittest.TestCase):
             for _ in range(20):
                 self.assertEqual(client.get('/api/robot/ros2/status').status_code, 200)
             services['ros2_camera'].start.assert_not_called()
-            services['ros2_camera'].start_gesture.assert_not_called()
-            services['robot_gesture'].start.assert_not_called()
+            services['robot_navigation'].start.assert_not_called()
             services['robot_control'].execute.assert_not_called()
+
+
+if __name__ == '__main__':
+    unittest.main()

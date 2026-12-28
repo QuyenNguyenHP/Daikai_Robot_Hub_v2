@@ -1,7 +1,7 @@
-import { API_URL, request, webSocketUrl } from '../../shared/api/client.js'
+import { API_URL, request, webSocketUrl } from './client.js'
 
-// ROS2 lidar, SLAM (slam_toolbox) and navigation (Nav2)
-const jsonPost = (path, body, timeoutMs = 20000) => request(path, {
+// ROS2 lidar, SLAM (slam_toolbox) and maps. Goals and paths: features/robot-navigation/api.js
+export const jsonPost = (path, body, timeoutMs = 20000) => request(path, {
   method: 'POST', timeoutMs,
   ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
 })
@@ -20,11 +20,3 @@ export const setLidarMapZones = (name, zones) => request(`/api/robot/lidar/maps/
 })
 export const deleteLidarMap = (name) => request(`/api/robot/lidar/maps/${encodeURIComponent(name)}`, { method: 'DELETE', timeoutMs: 20000 })
 export const setLidarGate = (settings) => jsonPost('/api/robot/lidar/gate', settings)
-export const setLidarInitialPose = (pose) => jsonPost('/api/robot/lidar/initial-pose', pose)
-export const autoLocalizeLidar = () => jsonPost('/api/robot/lidar/auto-localize', undefined, 45000)
-export const startNavigation = (goal) => jsonPost('/api/robot/navigation/start', goal)
-export const checkPath = (path) => jsonPost('/api/robot/navigation/path/check', path)
-export const startPath = (path) => jsonPost('/api/robot/navigation/path/start', path)
-export const navigationHeartbeat = (token) => jsonPost('/api/robot/navigation/heartbeat', { lease_token: token }, 3000)
-export const stopNavigation = () => jsonPost('/api/robot/navigation/stop', undefined, 8000)
-export const leaveNavigation = () => fetch(`${API_URL}/api/robot/navigation/stop`, { method: 'POST', keepalive: true })

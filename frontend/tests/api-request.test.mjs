@@ -34,15 +34,15 @@ test('robot rejection remains visible', async (t) => {
   t.mock.method(globalThis, 'fetch', async () => ({
     ok: false, status: 409, json: async () => ({ detail: 'Robot control is busy.' }),
   }))
-  await assert.rejects(api.stopRobotAutoWalk(), /Robot control is busy/)
+  await assert.rejects(api.stopNavigation(), /Robot control is busy/)
 })
 
-test('walk validation identifies the rejected field and constraint', async (t) => {
+test('goal validation identifies the rejected field and constraint', async (t) => {
   t.mock.method(globalThis, 'fetch', async () => ({
     ok: false, status: 422, json: async () => ({ detail: [
-      { loc: ['body', 'forward_speed_m_s'], msg: 'Input should be less than or equal to 0.5' },
+      { loc: ['body', 'max_linear'], msg: 'Input should be less than or equal to 0.5' },
     ] }),
   }))
-  await assert.rejects(api.startRobotAutoWalk({ forward_speed_m_s: 1 }),
-    /forward_speed_m_s: Input should be less than or equal to 0.5/)
+  await assert.rejects(api.startNavigation({ max_linear: 1 }),
+    /max_linear: Input should be less than or equal to 0.5/)
 })

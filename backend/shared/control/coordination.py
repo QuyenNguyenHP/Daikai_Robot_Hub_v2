@@ -5,11 +5,6 @@ from contextlib import contextmanager
 from fastapi import HTTPException
 
 
-def gesture_running(request):
-    service = getattr(request.app.state, 'robot_gesture', None)
-    return service is not None and service.status()['running']
-
-
 def navigation_running(request):
     service = getattr(request.app.state, 'robot_navigation', None)
     return service is not None and service.status()['running']

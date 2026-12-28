@@ -1,212 +1,219 @@
-import { CameraSourceSelect } from '../../shared/components/CameraSourceSelect.jsx'
-import { HandControlPanel } from './components/HandControlPanel.jsx'
 import { useEffect, useState } from 'react'
-import { getRobotAutoWalkWebSocketUrl, startRobotAutoWalk, stopRobotAutoWalk } from './api.js'
-import { getRobotStereoStreamUrl, getRobotStereoWebSocketUrl, startRobotStereoView, stopRobotStereoView } from '../../shared/api/vision.js'
+import { LidarCanvas } from '../../shared/components/LidarCanvas.jsx'
+import { useMapImage } from '../../shared/hooks/useMapImage.js'
+import { useRobotMode } from '../../shared/hooks/useRobotMode.js'
+import { useRos2Session } from '../../shared/hooks/useRos2Session.js'
+import { startRos2Camera } from '../../shared/api/camera.js'
+import { setLidarMode, startLidar } from '../../shared/api/lidar.js'
+import { autoLocalizeLidar, checkPath, setLidarInitialPose, startNavigation, startPath, stopNavigation } from './api.js'
+import { DepthPanel } from './components/DepthPanel.jsx'
+import { useNavigationSession } from './hooks/useNavigationSession.js'
 
-function Monitor({ title, view, running, streamVersion }) {
-  return (
-    <section className="panel stereo-monitor-panel">
-      <div className="stereo-monitor-heading">
-        <h2>{title}</h2>
-        <span className={`status-pill ${running ? 'live' : ''}`}><i /> {running ? 'Live' : 'Offline'}</span>
-      </div>
-      <div className="stereo-monitor">
-        {running ? <img src={getRobotStereoStreamUrl(view, streamVersion)} alt={`${title} live monitor`} /> : (
-          <div className="camera-placeholder"><div className="camera-icon">⌾</div><strong>{title} is offline</strong><span>Start distance monitor to activate this view</span></div>
-        )}
-      </div>
-    </section>
-  )
+const toDegrees = (yaw) => Math.round(yaw * 180 / Math.PI)
+// Wrapped to -180..180 degrees.
+const toYaw = (degrees) => Math.atan2(Math.sin(degrees * Math.PI / 180), Math.cos(degrees * Math.PI / 180))
+
+function Check({ ready, label, detail, children }) {
+  return <li className={ready ? 'ready' : ''}><span aria-label={ready ? 'Ready' : 'Not ready'}>{ready ? '✓' : '○'}</span><div>{label}{detail && <><br /><small>{detail}</small></>}</div>{children}</li>
 }
 
 export function RobotNavigationPage() {
-  const [stereo, setStereo] = useState(null)
-  const [walk, setWalk] = useState(null)
-  const [busyAction, setBusyAction] = useState('')
-  const [walkBusyAction, setWalkBusyAction] = useState('')
-  const [error, setError] = useState('')
-  const [streamVersion, setStreamVersion] = useState(0)
-  const [cameraStatus, setCameraStatus] = useState(null)
-  const [handRunning, setHandRunning] = useState(false)
-  const [walkOnline, setWalkOnline] = useState(false)
-  const [settingsByMode, setSettingsByMode] = useState(() => {
-    const defaults = {
-    mode: 'avoid',
-    follow_distance_m: 0.6,
-    forward_steps: 2,
-    max_right_turns: 10,
-    clearance_m: 0.5,
-    forward_speed_m_s: 0.4,
-    turn_speed_rad_s: 1,
-    }
-    return { avoid: { ...defaults }, follow_marker: { ...defaults, mode: 'follow_marker' } }
-  })
+  const { status, online, busy, error, run } = useNavigationSession()
+  const camera = useRos2Session()
+  const { mode: robotMode } = useRobotMode()
+  const mapImage = useMapImage(status?.map?.version)
+  const [selectedMap, setSelectedMap] = useState('')
+  const [tool, setTool] = useState(null)
+  const [pendingGoal, setPendingGoal] = useState(null)
+  const [pathPoints, setPathPoints] = useState([])
+  const [pathYaw, setPathYaw] = useState(null)      // null: heading in which the robot arrives
+  const [pathCheck, setPathCheck] = useState(null)
+  const [speeds, setSpeeds] = useState({ max_linear: 0.4, max_turn: 1.0 })
 
   useEffect(() => {
-    let active = true
-    let socket
-    let reconnectTimer
-    const connect = () => {
-      socket = new WebSocket(getRobotStereoWebSocketUrl())
-      socket.onmessage = (event) => {
-        if (active) setStereo(JSON.parse(event.data))
-      }
-      socket.onclose = () => {
-        if (active) reconnectTimer = window.setTimeout(connect, 1000)
-      }
-    }
-    connect()
-    let walkSocket
-    let walkReconnectTimer
-    const connectWalk = () => {
-      walkSocket = new WebSocket(getRobotAutoWalkWebSocketUrl())
-      walkSocket.onmessage = (event) => {
-        if (!active) return
-        try {
-          setWalk(JSON.parse(event.data))
-          setWalkOnline(true)
-        } catch {
-          setError('Autonomous walk status could not be decoded.')
-        }
-      }
-      walkSocket.onclose = () => {
-        if (active) { setWalkOnline(false); walkReconnectTimer = window.setTimeout(connectWalk, 1000) }
-      }
-    }
-    connectWalk()
+    if (!selectedMap && status?.maps?.length) setSelectedMap(status.map_name || status.maps[status.maps.length - 1])
+  }, [status?.maps, status?.map_name, selectedMap])
+
+  const clearPath = () => {
+    setPathPoints([])
+    setPathYaw(null)
+  }
+
+  // Ask the backend for the path it would follow; the start checks it again.
+  useEffect(() => {
+    setPathCheck(null)
+    if (!pathPoints.length) return undefined
+    let current = true
+    const timer = window.setTimeout(async () => {
+      try {
+        const result = await checkPath({ points: pathPoints, yaw: pathYaw })
+        if (current) setPathCheck(result)
+      } catch (failure) { if (current) setPathCheck({ ok: false, reason: failure.message }) }
+    }, 250)
     return () => {
-      active = false
-      window.clearTimeout(reconnectTimer)
-      window.clearTimeout(walkReconnectTimer)
-      if (socket?.readyState < WebSocket.CLOSING) socket.close()
-      if (walkSocket?.readyState < WebSocket.CLOSING) walkSocket.close()
+      current = false
+      window.clearTimeout(timer)
     }
-  }, [])
+  }, [pathPoints, pathYaw])
 
-  const updateSetting = (mode, name) => (event) => setSettingsByMode((current) => ({ ...current, [mode]: { ...current[mode], [name]: Number(event.target.value) } }))
+  // Points and goals belong to one map.
+  useEffect(() => {
+    setPathPoints([])
+    setPathYaw(null)
+    setPendingGoal(null)
+    setTool(null)
+  }, [status?.map_name, status?.mode])
 
-  const startWalk = async (mode) => {
-    setWalkBusyAction(mode)
-    setError('')
-    try {
-      setWalk(await startRobotAutoWalk(settingsByMode[mode]))
-    } catch (requestError) {
-      setError(requestError.message)
-    } finally {
-      setWalkBusyAction('')
-    }
-  }
-
-  const stopWalk = async () => {
-    setWalkBusyAction('stop-walk')
-    setError('')
-    try {
-      setWalk(await stopRobotAutoWalk())
-    } catch (requestError) {
-      setError(requestError.message)
-    } finally {
-      setWalkBusyAction('')
+  const start = async (send) => {
+    if (await run('navigate', send)) {
+      setPendingGoal(null)
+      setTool(null)
+      clearPath()
     }
   }
 
-  const startDistance = async () => {
-    setBusyAction('start-distance')
-    setError('')
-    try {
-      setStereo(await startRobotStereoView('depth'))
-      setStreamVersion((version) => version + 1)
-    } catch (requestError) {
-      setError(requestError.message)
-    } finally {
-      setBusyAction('')
+  const pick = (selection) => {
+    if (selection.kind === 'path') {
+      setPathPoints((points) => (points.length < 50 ? [...points, { x: selection.x, y: selection.y }] : points))
+      return
+    }
+    setTool(null)
+    if (selection.kind === 'pose') {
+      void run('pose', () => setLidarInitialPose({ x: selection.x, y: selection.y, yaw: selection.yaw }))
+    } else {
+      clearPath()
+      setPendingGoal(selection)
     }
   }
 
-  const stopDistance = async () => {
-    setBusyAction('stop-distance')
-    setError('')
-    try {
-      setStereo(await stopRobotStereoView('depth'))
-    } catch (requestError) {
-      setError(requestError.message)
-    } finally {
-      setBusyAction('')
-    }
-  }
-
-  const running = Boolean(walk?.running)
-  const event = walk?.event
-  const depthUnavailable = stereo?.camera_source === 'd415' && cameraStatus?.depth_enabled === false
-  const activeMode = walk?.settings?.mode
-  const modeCards = [
-    { id: 'avoid', number: '01', title: 'Obstacle avoidance', description: 'Move forward while checking depth. Turn right when the travel corridor is blocked.', action: 'Start obstacle avoidance' },
-    { id: 'follow_marker', number: '02', title: 'Marker following', description: 'Follow ArUco marker ID 0 and hold the selected distance. Stop when the marker is lost.', action: 'Start marker following' },
-  ]
-  const commonFields = [
-    ['clearance_m', 'Obstacle clearance', 0.3, 5, 0.1, 'm'],
-    ['forward_speed_m_s', 'Forward speed', 0.01, 0.5, 0.01, 'm/s'],
-    ['turn_speed_rad_s', 'Turn speed', 0.01, 1, 0.01, 'rad/s'],
-  ]
+  const motion = status?.motion
+  const nav = status?.navigation
+  const depth = status?.depth
+  const lidarRunning = Boolean(status?.running)
+  const mode = status?.mode || 'off'
+  const locked = Boolean(busy) || !online
+  const scanFresh = Boolean(status?.gate?.fresh)
+  const localization = status?.localization
+  const localizing = localization?.state === 'waiting' || localization?.state === 'running'
+  const fsm = robotMode?.fsm_id
+  const locomotion = fsm === 811 || fsm === 816
+  const cameraReady = Boolean(camera.online && camera.status?.connected && camera.status?.depth_enabled)
+  const rgbOnly = Boolean(camera.status?.active && !camera.status?.depth_enabled)
+  const cannotStart = locked || localizing || mode !== 'navigation' || !locomotion || robotMode?.stale || robotMode?.control_busy || !scanFresh || !depth?.ready
 
   return (
-    <div className="object-distance-page navigation-page">
-      <header className="navigation-heading">
-        <div><p className="eyebrow">MOVEMENT MODES</p><h1>Robot Navigation</h1><p>Choose how the robot moves. Only one movement mode can run at a time.</p></div>
-        <span className={`status-pill ${running || handRunning ? 'live' : ''}`}><i />{handRunning ? 'Hand control active' : running ? activeMode === 'follow_marker' ? 'Following marker' : 'Avoiding obstacles' : 'No active movement'}</span>
-      </header>
-
-      {(error || walk?.error || stereo?.error) && <p role="alert" className="error-message stereo-page-error">{error || walk?.error || stereo?.error}</p>}
-
-      {depthUnavailable && <p className="mode-detail">RGB-only mode is selected. Obstacle avoidance and marker following require RGB + Depth. Select RGB + Depth in System Services.</p>}
-      <div className="navigation-mode-grid">
-        {modeCards.map((card) => {
-          const active = running && activeMode === card.id
-          const ownsEvent = activeMode === card.id
-          const settings = settingsByMode[card.id]
-          const fields = card.id === 'avoid'
-            ? [['forward_steps', 'Forward command time', 1, 100, 1, 's'], ['max_right_turns', 'Maximum turning time', 1, 20, 1, 's'], ...commonFields]
-            : [['follow_distance_m', 'Follow distance', 0.6, 3, 0.1, 'm'], ...commonFields]
-          return (
-            <section className={`panel navigation-mode-card ${active ? 'is-active' : ''}`} key={card.id} aria-labelledby={`heading-${card.id}`}>
-              <div className="navigation-card-heading"><span className="navigation-mode-number">{card.number}</span><span className={`status-pill ${active ? 'live' : ''}`}><i />{active ? walk?.stop_requested ? 'Stopping…' : 'Running' : running || handRunning ? 'Another mode active' : 'Ready'}</span></div>
-              <h2 id={`heading-${card.id}`}>{card.title}</h2>
-              <p className="navigation-description">{card.description}</p>
-              <div className="auto-walk-settings navigation-settings">
-                {fields.map(([name, label, min, max, step, unit]) => <label key={name}><span>{label}</span><div><input type="number" value={settings[name]} min={min} max={max} step={step} disabled={running || handRunning || Boolean(walkBusyAction)} onChange={updateSetting(card.id, name)} /><small>{unit}</small></div></label>)}
-              </div>
-              <p className="navigation-mode-note">{card.id === 'avoid' ? 'The forward limit counts command time in seconds, not footsteps or measured distance. Turning and waiting do not count.' : 'Marker: ArUco DICT_4X4_50 · ID 0. Any printed side length is supported; distance is measured from camera depth, so no size entry is needed. Keep the marker large enough in view for reliable detection and depth.'}</p>
-              {ownsEvent && event && <div className="auto-walk-status" aria-live="polite"><div className={`auto-walk-event ${event.type}`}><strong>{!running ? 'Last session: ' : ''}{event.message}</strong>{event.distance_m != null && <span>Clearance: {event.distance_m.toFixed(2)} m</span>}{event.completed_steps != null && <span>{event.completed_steps}/{event.target_steps} s forward · {event.completed_turns} s turning</span>}{event.marker_distance_m != null && <span>Marker: {event.marker_distance_m.toFixed(2)} m · target: {event.target_distance_m?.toFixed(2)} m</span>}</div></div>}
-              <div className="navigation-card-action">
-                {active
-                  ? <button type="button" className="button danger" disabled={walkBusyAction === 'stop-walk' || walk?.stop_requested} onClick={stopWalk}>{walkBusyAction === 'stop-walk' || walk?.stop_requested ? 'Stopping…' : 'Stop movement'}</button>
-                  : <button type="button" className="button primary" disabled={depthUnavailable || !walkOnline || running || handRunning || Boolean(busyAction) || Boolean(walkBusyAction) || walk?.configured === false} onClick={() => startWalk(card.id)}>{walkBusyAction === card.id ? 'Starting…' : card.action}</button>}
-              </div>
-            </section>
-          )
-        })}
-      </div>
-
-      <section className="panel navigation-perception" aria-labelledby="navigation-perception-title">
-        <div className="navigation-perception-heading">
-          <div><p className="eyebrow">SHARED CAMERA</p><h2 id="navigation-perception-title">Depth & travel corridor</h2><p>Shared by obstacle avoidance and marker following. Enable the ROS2 camera in System Services.</p></div>
-          <div className="ros2-controls">
-            <CameraSourceSelect status={stereo} disabled={running || handRunning || Boolean(busyAction) || Boolean(walkBusyAction)} onStatus={setStereo} onError={setError} />
-            {stereo?.views?.depth
-              ? <button type="button" className="button secondary" disabled={Boolean(busyAction)} onClick={stopDistance}>{busyAction === 'stop-distance' ? 'Stopping…' : 'Hide depth monitor'}</button>
-              : <button type="button" className="button secondary" disabled={depthUnavailable || Boolean(busyAction)} onClick={startDistance}>{busyAction === 'start-distance' ? 'Starting…' : 'Show depth monitor'}</button>}
-          </div>
+    <div className="lidar-page">
+      <section className="panel lidar-view-panel">
+        <div className="panel-heading">
+          <div><p className="eyebrow">LIDAR MAP + D415 DEPTH</p><h2>{mode === 'navigation' ? `Navigation · ${status?.map_name || ''}` : 'Robot Navigation'}</h2></div>
+          <span className={`status-pill ${motion?.running ? 'live' : ''}`}><i />{!online ? 'Offline' : motion?.running ? 'Driving' : mode === 'navigation' ? 'Map loaded' : 'No map loaded'}</span>
         </div>
-        <div className="navigation-clearance"><strong>{stereo?.obstacle_distance_m == null ? 'No reliable depth' : `${stereo.obstacle_distance_m.toFixed(2)} m clearance`}</strong><span>Center corridor · {stereo?.fps ?? 0} FPS · {stereo?.camera_source === 'd415' ? 'RealSense ROS2' : 'Robot stereo'}</span></div>
-        {stereo?.views?.depth && <div className="distance-camera-grid">
-          <Monitor title={stereo?.camera_source === 'd415' ? 'D415 camera' : 'Left camera'} view="left" running={busyAction !== 'stop-distance' && Boolean(stereo?.views?.left)} streamVersion={streamVersion} />
-          <Monitor title="Metric depth heatmap" view="depth" running={busyAction !== 'stop-distance' && Boolean(stereo?.views?.depth)} streamVersion={streamVersion} />
-        </div>}
-        <p className="navigation-mode-note">Depth monitoring alone does not move the robot. Hiding the monitor keeps depth available to a running movement session.</p>
+        <LidarCanvas status={status} mapImage={mapImage} tool={tool} pendingGoal={pendingGoal} drawnPath={{ points: pathPoints, check: pathCheck }} onPick={pick} />
+        <div className="navigation-legend">
+          <span><i style={{ background: '#4fc3f7' }} />Robot</span><span><i style={{ background: '#ff5d6c' }} />Lidar</span><span><i style={{ background: '#ffd54f' }} />D415 obstacle</span><span><i style={{ background: '#3ddc97' }} />Planned path</span><span><i style={{ background: '#ff9800' }} />Keep-out zone</span>
+        </div>
+        {mode === 'navigation' && <p className="mode-detail">The robot localizes itself once when the map loads. If the red scan does not line up with the walls, press "Auto localize", or "Set initial pose" by hand.</p>}
       </section>
 
-      <section className="navigation-hand-section" aria-label="03 Hand gesture control"><p className="eyebrow navigation-hand-label">03 · HAND GESTURE CONTROL</p><HandControlPanel movementBlocked={running || Boolean(walkBusyAction)} onMotionChange={setHandRunning} onCameraChange={setCameraStatus} /></section>
-      <p className="stereo-safety-note">Depth is a perception estimate, not a safety-rated collision sensor. Hand Control does not avoid obstacles. Keep the remote stop ready.</p>
+      <div className="lidar-side">
+        <section className="panel lidar-panel">
+          <div className="panel-heading"><div><p className="eyebrow">BEFORE DRIVING</p><h2>Sensors & map</h2></div></div>
+          <ul className="navigation-checks">
+            <Check ready={scanFresh} label="Lidar" detail={status?.configuration_error || (lidarRunning && !scanFresh ? 'Waiting for the scan' : null)}>
+              {!lidarRunning && <button className="button primary" disabled={locked || !status?.configured} onClick={() => run('start', startLidar)}>Start</button>}
+            </Check>
+            <Check ready={cameraReady} label="D415 camera" detail={rgbOnly ? 'Runs without depth: stop it in System Services, then start it here' : camera.status?.active && !cameraReady ? 'Waiting for images' : null}>
+              {!camera.status?.active && <button className="button primary" disabled={camera.locked || camera.status?.configured === false} onClick={() => camera.run('camera', () => startRos2Camera(false, 'rgb_depth'))}>Start</button>}
+            </Check>
+            <Check ready={mode === 'navigation'} label="Map" detail={mode === 'mapping' ? 'Mapping is running on the Lidar & SLAM page; loading a map ends it' : mode === 'navigation' ? status.map_name : 'Create maps on the Lidar & SLAM page'} />
+            <Check ready={Boolean(depth?.ready)} label="Obstacle detection" detail={mode === 'navigation' ? depth?.reason : 'Starts with the map'} />
+            <Check ready={locomotion && !robotMode?.stale} label="Robot in locomotion mode" detail={`FSM ${fsm ?? '—'}, needs 811 or 816`} />
+          </ul>
+          <div className="lidar-row">
+            <select className="lidar-input" aria-label="Saved map" value={selectedMap} onChange={(e) => setSelectedMap(e.target.value)} disabled={!status?.maps?.length}>
+              {!status?.maps?.length && <option value="">No saved maps</option>}
+              {(status?.maps || []).map((name) => <option key={name} value={name}>{name}</option>)}
+            </select>
+            <button className="button primary" disabled={locked || !lidarRunning || !selectedMap || motion?.running} onClick={() => run('navigation', () => setLidarMode('navigation', selectedMap))}>{busy === 'navigation' ? 'Loading…' : mode === 'navigation' ? 'Reload map' : 'Load map'}</button>
+          </div>
+          {(camera.error || camera.status?.error) && <p className="error-message">{camera.error || camera.status?.error}</p>}
+        </section>
+
+        <section className="panel lidar-panel">
+          <div className="panel-heading">
+            <div><p className="eyebrow">MOVE_BASE</p><h2>Auto navigation</h2></div>
+            <span className={`status-pill ${motion?.running ? 'live' : ''}`}><i />{motion?.running ? 'Driving' : nav?.state || 'Idle'}</span>
+          </div>
+          <div className="ros2-controls">
+            <button className="button primary" disabled={locked || mode !== 'navigation' || motion?.running || !scanFresh || localizing} onClick={() => run('localize', autoLocalizeLidar)}>{busy === 'localize' || localizing ? 'Localizing…' : 'Auto localize'}</button>
+            <button className={`button secondary ${tool === 'pose' ? 'active' : ''}`} disabled={mode !== 'navigation' || motion?.running} onClick={() => setTool(tool === 'pose' ? null : 'pose')}>Set initial pose</button>
+            <button className={`button secondary ${tool === 'goal' ? 'active' : ''}`} disabled={mode !== 'navigation' || motion?.running || localizing} onClick={() => setTool(tool === 'goal' ? null : 'goal')}>Pick goal</button>
+            <button className={`button secondary ${tool === 'path' ? 'active' : ''}`} disabled={mode !== 'navigation' || motion?.running || localizing} onClick={() => {
+              setPendingGoal(null)
+              setTool(tool === 'path' ? null : 'path')
+            }}>{tool === 'path' ? 'Done drawing' : 'Draw path'}</button>
+          </div>
+          {tool === 'path' && <p className="mode-detail">Click the points in order. The robot walks from where it stands through each point, on this line. If the lidar or the D415 sees something new in the way, it goes around it and returns to the line.</p>}
+          {tool && tool !== 'path' && <p className="mode-detail">Press on the map to set the position, then drag to point the arrow where the robot should face.{tool === 'goal' ? ' You can fine-tune the heading afterwards.' : ''}</p>}
+          {localization?.state === 'waiting' && <p className="mode-detail">{localization.after_stop ? 'Navigation ended: localizing once the robot is still. Do not move it…' : 'Map loaded: localizing automatically once Nav2 reports a pose…'}</p>}
+          {localization?.state === 'running' && <p className="mode-detail">Matching the scan to the map…</p>}
+          {localization?.state === 'failed' && <p className="error-message">{localization.auto ? 'Automatic localization' : 'Auto localize'} did not set a pose: {localization.reason}</p>}
+          {localization?.state === 'ok' && <p className="mode-detail">{localization.auto ? 'Localized automatically' : 'Localized'} at x {localization.x.toFixed(2)} m, y {localization.y.toFixed(2)} m, heading {(localization.yaw * 180 / Math.PI).toFixed(0)}° · {Math.round(localization.inliers * 100)}% of scan points on walls (mean {(localization.mean_m * 100).toFixed(1)} cm). Check that the red scan lines up with the walls.</p>}
+          <div className="ros2-settings">
+            <label>Max speed (m/s)<input type="number" min="0.05" max="0.5" step="0.05" value={speeds.max_linear} disabled={motion?.running} onChange={(e) => setSpeeds({ ...speeds, max_linear: Number(e.target.value) })} /></label>
+            <label>Max turn (rad/s)<input type="number" min="0.1" max="1.0" step="0.05" value={speeds.max_turn} disabled={motion?.running} onChange={(e) => setSpeeds({ ...speeds, max_turn: Number(e.target.value) })} /></label>
+          </div>
+          {pathPoints.length > 0 && !motion?.running && (
+            <>
+              <div className="ros2-controls">
+                <button className="button secondary" disabled={Boolean(busy)} onClick={() => setPathPoints((points) => points.slice(0, -1))}>Undo point</button>
+                <button className="button secondary" disabled={Boolean(busy)} onClick={clearPath}>Clear path</button>
+              </div>
+              {!pathCheck && <p className="mode-detail">Checking the path…</p>}
+              {pathCheck && !pathCheck.ok && <p className="error-message">Path refused: {pathCheck.reason}{pathCheck.at ? ' See the red circle.' : ''}</p>}
+              {pathCheck?.ok && (
+                <>
+                  <p className="mode-detail">Path: {pathPoints.length} points, {pathCheck.length_m.toFixed(1)} m from the robot.</p>
+                  {pathCheck.sharp_corners.length > 0 && <p className="error-message">{pathCheck.sharp_corners.length} sharp corner(s), circled in orange: the robot stops there and turns in place, always to the right. A left corner becomes a long right turn. Spread the points out to round it.</p>}
+                  <label className="lidar-heading">Final heading: {toDegrees(pathCheck.poses[pathCheck.poses.length - 1][2])}°{pathYaw === null ? ' (as it arrives)' : ''}
+                    <input type="range" min="-180" max="180" step="5" value={toDegrees(pathYaw ?? pathCheck.poses[pathCheck.poses.length - 1][2])} disabled={busy === 'navigate'}
+                      onChange={(e) => setPathYaw(toYaw(Number(e.target.value)))} />
+                  </label>
+                </>
+              )}
+            </>
+          )}
+          {pendingGoal && (
+            <>
+              <p className="mode-detail">Goal: x {pendingGoal.x.toFixed(2)} m, y {pendingGoal.y.toFixed(2)} m</p>
+              <label className="lidar-heading">Goal heading: {toDegrees(pendingGoal.yaw)}°
+                <input type="range" min="-180" max="180" step="5" value={toDegrees(pendingGoal.yaw)} disabled={motion?.running || busy === 'navigate'}
+                  onChange={(e) => { const yaw = toYaw(Number(e.target.value)); setPendingGoal((goal) => goal && { ...goal, yaw }) }} />
+              </label>
+              <p className="mode-detail">0° = right on the map, 90° = up, ±180° = left, -90° = down.</p>
+            </>
+          )}
+          <div className="ros2-controls">
+            {motion?.running
+              ? <button className="button danger" disabled={motion.stop_requested} onClick={() => run('stop-nav', stopNavigation)}>{motion.stop_requested ? 'Stopping…' : 'Stop navigation'}</button>
+              : pathPoints.length > 0
+                ? <button className="button primary" disabled={cannotStart || !pathCheck?.ok}
+                  onClick={() => start(() => startPath({ points: pathPoints, yaw: pathYaw, ...speeds }))}>Follow path</button>
+                : <button className="button primary" disabled={cannotStart || !pendingGoal}
+                  onClick={() => start(() => startNavigation({ x: pendingGoal.x, y: pendingGoal.y, yaw: pendingGoal.yaw, ...speeds }))}>Go to goal</button>}
+          </div>
+          {motion?.running && nav?.detour === 'around' && <p className="mode-detail">Going around an obstacle on the drawn path.</p>}
+          {motion?.running && nav?.detour === 'blocked' && <p className="error-message">No way around the obstacle yet. The robot waits and keeps looking.</p>}
+          <p className="mode-detail">{motion?.state || 'Stopped'}{motion?.velocity && motion.running ? ` · vx ${motion.velocity[0].toFixed(2)} m/s, wz ${motion.velocity[2].toFixed(2)} rad/s` : ''}</p>
+          <p className="mode-detail">Requires FSM 811/816 (now {fsm ?? '—'}), a fresh lidar scan and D415 depth, and the safety gate enabled (Lidar & SLAM page). Leaving or hiding this page stops the robot. Keep the remote stop ready.</p>
+          {motion?.error && <p className="error-message">{motion.error}</p>}
+        </section>
+
+        <DepthPanel depth={depth} locked={locked || Boolean(motion?.running)} busy={busy} run={run} />
+
+        {(error || status?.error) && <p role="alert" className="error-message">{error || status?.error}</p>}
+        <p className="mode-detail">Lidar and depth are not safety-rated sensors. The D415 sees only ahead and misses glass, shiny surfaces and objects lower than about 10–15 cm.</p>
+      </div>
     </div>
   )
 }

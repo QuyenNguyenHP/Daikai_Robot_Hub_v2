@@ -95,8 +95,8 @@ controller_server:
       yaw_goal_tolerance: 0.2
       stateful: true
     # The R1 ignores small commands: an in-place turn at 0.5 rad/s left the IMU
-    # yaw rate at ~0 (navigation trace, 2026-12-24) while Auto Walk turns at
-    # 1.0 rad/s. So the speeds are 0.4 m/s (also the minimum) and 0.9 rad/s.
+    # yaw rate at ~0 (navigation trace, 2026-12-24) while turning in
+    # place at 1.0 rad/s works. So the speeds are 0.4 m/s (also the minimum) and 1.0 rad/s.
     # The Hub clamps again to the page limits (at most 0.5 m/s and 1.0 rad/s).
     # Foxy RPP caps each new command at measured speed (rf2o /odom) + accel * 0.1 s.
     # The R1 does not step below ~0.1 m/s, so a small accel keeps the measured
@@ -114,7 +114,7 @@ controller_server:
       min_lookahead_dist: 0.3
       max_lookahead_dist: 0.9
       lookahead_time: 1.5
-      rotate_to_heading_angular_vel: 0.9
+      rotate_to_heading_angular_vel: 1.0
       transform_tolerance: 0.3
       use_velocity_scaled_lookahead_dist: false
       min_approach_linear_velocity: 0.4
@@ -149,7 +149,7 @@ local_costmap:
       transform_tolerance: 0.4
       footprint: "[[0.20, 0.30], [0.20, -0.30], [-0.20, -0.30], [-0.20, 0.30]]"
       footprint_padding: 0.03
-      plugins: [obstacle_layer, inflation_layer]
+      plugins: [obstacle_layer, depth_layer, inflation_layer]
       obstacle_layer:
         plugin: nav2_costmap_2d::ObstacleLayer
         enabled: true
@@ -164,10 +164,29 @@ local_costmap:
           raytrace_range: 6.0
           obstacle_range: 4.0
           inf_is_valid: true
+      depth_layer:
+        # D415 obstacles (robot_navigation/depth_worker.py). A layer of its own:
+        # the head-height lidar would clear low obstacles it cannot see.
+        plugin: nav2_costmap_2d::ObstacleLayer
+        enabled: true
+        observation_sources: depth
+        depth:
+          topic: /depth_scan
+          sensor_frame: base_link
+          min_obstacle_height: -1.0      # the virtual scan lies on the floor plane
+          max_obstacle_height: 3.0
+          clearing: true
+          marking: true
+          data_type: LaserScan
+          raytrace_range: 3.5
+          obstacle_range: 3.4
+          inf_is_valid: true
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
-        cost_scaling_factor: 6.0
-        inflation_radius: 0.45
+        # Wide and gentle: plans keep more than the 0.40 m half width of the Hub
+        # gate corridor from obstacles where there is room.
+        cost_scaling_factor: 4.0
+        inflation_radius: 0.65
       always_send_full_costmap: true
   local_costmap_client:
     ros__parameters:
@@ -191,7 +210,7 @@ global_costmap:
       map_topic: /nav_map
       footprint: "[[0.20, 0.30], [0.20, -0.30], [-0.20, -0.30], [-0.20, 0.30]]"
       footprint_padding: 0.03
-      plugins: [static_layer, obstacle_layer, inflation_layer]
+      plugins: [static_layer, obstacle_layer, depth_layer, inflation_layer]
       static_layer:
         plugin: nav2_costmap_2d::StaticLayer
         map_subscribe_transient_local: true
@@ -210,10 +229,29 @@ global_costmap:
           raytrace_range: 6.0
           obstacle_range: 4.0
           inf_is_valid: true
+      depth_layer:
+        # D415 obstacles (robot_navigation/depth_worker.py). A layer of its own:
+        # the head-height lidar would clear low obstacles it cannot see.
+        plugin: nav2_costmap_2d::ObstacleLayer
+        enabled: true
+        observation_sources: depth
+        depth:
+          topic: /depth_scan
+          sensor_frame: base_link
+          min_obstacle_height: -1.0      # the virtual scan lies on the floor plane
+          max_obstacle_height: 3.0
+          clearing: true
+          marking: true
+          data_type: LaserScan
+          raytrace_range: 3.5
+          obstacle_range: 3.4
+          inf_is_valid: true
       inflation_layer:
         plugin: nav2_costmap_2d::InflationLayer
-        cost_scaling_factor: 6.0
-        inflation_radius: 0.45
+        # Wide and gentle: plans keep more than the 0.40 m half width of the Hub
+        # gate corridor from obstacles where there is room.
+        cost_scaling_factor: 4.0
+        inflation_radius: 0.65
       always_send_full_costmap: true
   global_costmap_client:
     ros__parameters:

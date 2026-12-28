@@ -8,10 +8,10 @@ from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisco
 from fastapi.responses import StreamingResponse
 
 from backend.core.dependencies import (
-    robot_auto_walk,
     robot_stereo_detection,
     video_streaming,
 )
+from backend.shared.control.coordination import navigation_running
 from backend.shared.vision.schemas import CameraSourceRequest, StereoClassesRequest
 from backend.shared.vision.stereo_detection import (
     RobotStereoDetectionService,
@@ -26,8 +26,8 @@ router = APIRouter()
 def set_robot_camera_source(request: Request, payload: CameraSourceRequest) -> _typing38.Dict[str, object]:
     try:
         with request.app.state.camera_start_lock:
-            if robot_auto_walk(request).status()["running"]:
-                raise RobotStereoStateError("Stop autonomous walking before changing camera.")
+            if navigation_running(request):
+                raise RobotStereoStateError("Stop navigation before changing camera.")
             detector = robot_stereo_detection(request)
             detector.set_camera_source(payload.source)
             return detector.status()

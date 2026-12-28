@@ -1,0 +1,107 @@
+"""Backend side of the D415 obstacle worker: mount file, freshness and gate input.
+
+No ROS and no locks: it is read inside the 20 Hz command loop.
+"""
+import json
+import math
+import os
+import time
+from pathlib import Path
+
+from backend.core.paths import PROJECT_ROOT
+from backend.features.lidar_slam import lidar_gate
+from backend.features.robot_navigation import depth_obstacles
+
+MAX_AGE_S = 0.6
+# The worker already dropped depth noise, so two 5 cm cells are an obstacle.
+MIN_CELLS = 2
+
+
+class DepthMonitor:
+    def __init__(self, read_json, path, alive, request):
+        self._read_json = read_json
+        self._path = path
+        self._alive = alive
+        self._request = request
+        self.mount_file = Path(os.getenv('R1_D415_MOUNT', str(PROJECT_ROOT / 'data/d415_mount.json')))
+
+    def mount(self):
+        try:
+            return depth_obstacles.validate_mount(json.loads(self.mount_file.read_text()))
+        except (OSError, ValueError):
+            return None
+
+    def prepare(self):
+        """Files the worker expects; call before it starts."""
+        for name in ('depth_requests', 'depth_acks'):
+            self._path(name).mkdir(parents=True, exist_ok=True)
+        for name in ('depth.json', 'depth.jpg'):
+            try:
+                self._path(name).unlink()
+            except FileNotFoundError:
+                pass
+        self._path('depth_mount.json').write_text(json.dumps(self.mount()))
+
+    def _apply(self, mount):
+        self.mount_file.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.mount_file.with_name('.%s.tmp' % self.mount_file.name)
+        tmp.write_text(json.dumps(mount, indent=1))
+        os.replace(str(tmp), str(self.mount_file))
+        self._path('depth_mount.json').write_text(json.dumps(mount))
+        self._request('mount')
+
+    def calibrate(self):
+        """Measure camera height and tilt from the floor; keeps the forward offset."""
+        result = self._request('calibrate')
+        mount = dict(result['mount'], forward=(self.mount() or {}).get('forward', 0.0))
+        if depth_obstacles.validate_mount(mount) is None:
+            raise ValueError('The calibration result is not plausible.')
+        self._apply(mount)
+        return dict(depth_obstacles.describe(mount), floor_share=result.get('floor_share'))
+
+    def set_forward(self, forward):
+        mount = self.mount()
+        if mount is None:
+            raise ValueError('Calibrate the floor first.')
+        mount = depth_obstacles.validate_mount(dict(mount, forward=float(forward)))
+        if mount is None:
+            raise ValueError('The forward offset must be between -0.5 and 0.5 m.')
+        self._apply(mount)
+        return depth_obstacles.describe(mount)
+
+    def picture(self):
+        path = self._path('depth.jpg')
+        return path if path is not None and path.is_file() else None
+
+    def state(self, settings):
+        """{'ready', 'reason', 'directions', 'blind', ...} from the newest frame."""
+        frame = self._read_json('depth.json')
+        captured = frame.get('captured_at')
+        age = time.monotonic() - captured if isinstance(captured, (int, float)) and captured > 0 else None
+        points = frame.get('points')
+        reason = None
+        if not self._alive('depth'):
+            reason = 'D415 obstacle worker is not running'
+        elif frame.get('error'):
+            reason = 'D415: %s' % frame['error']
+        elif age is None or not math.isfinite(age) or not 0 <= age <= MAX_AGE_S:
+            reason = 'D415 depth is stale'
+        elif not frame.get('calibrated'):
+            reason = 'D415 floor is not calibrated'
+        elif not frame.get('pose_ok') or not isinstance(points, list):
+            reason = 'D415 has no robot odometry'
+        directions = None
+        if reason is None:
+            directions = lidar_gate.evaluate(points, dict(settings, min_points=MIN_CELLS))
+        return {'ready': reason is None, 'reason': reason, 'age_s': None if age is None else round(age, 3),
+                'blind': bool(frame.get('blind')), 'directions': directions}
+
+    def status(self, settings, include_points=False):
+        frame = self._read_json('depth.json')
+        mount = self.mount()
+        result = dict(self.state(settings), running=self._alive('depth'), calibrated=mount is not None,
+                      mount=frame.get('view') or (depth_obstacles.describe(mount) if mount else None),
+                      hz=frame.get('hz'), valid_ratio=frame.get('valid_ratio'), floor=frame.get('floor'))
+        if include_points:
+            result['points'] = frame.get('points') or [] if result['ready'] else []
+        return result

@@ -2,7 +2,6 @@ import threading
 import unittest
 from unittest.mock import Mock, call, patch
 
-from backend.features.robot_navigation.auto_walk import RobotAutoWalkService
 from backend.shared.control.service import RobotControlService
 from backend.shared.vision.stereo_detection import RobotStereoDetectionService
 
@@ -52,32 +51,23 @@ class StopResponsivenessTests(unittest.TestCase):
         self.assertEqual(client.SetVelocity.call_count, 2)
         self.assertEqual(client.SetVelocity.call_args.args[:3], (0, 0, 0))
 
-    def test_releasing_walk_does_not_join_or_stop_visible_camera(self):
+    def test_releasing_depth_does_not_join_or_stop_visible_camera(self):
         detector = RobotStereoDetectionService()
         detector._active_views.add("depth")
-        detector._depth_consumers.add("autonomous_walk")
+        detector._depth_consumers.add("depth_user")
         detector._thread = Mock()
-        detector.release_depth_consumer("autonomous_walk")
+        detector.release_depth_consumer("depth_user")
         detector._thread.join.assert_not_called()
         self.assertFalse(detector._stop_event.is_set())
         self.assertEqual(detector._active_views, {"depth"})
 
     def test_releasing_last_consumer_signals_camera_without_join(self):
         detector = RobotStereoDetectionService()
-        detector._depth_consumers.add("autonomous_walk")
+        detector._depth_consumers.add("depth_user")
         detector._thread = Mock()
-        detector.release_depth_consumer("autonomous_walk")
+        detector.release_depth_consumer("depth_user")
         detector._thread.join.assert_not_called()
         self.assertTrue(detector._stop_event.is_set())
-
-    def test_stop_acknowledges_request_without_waiting_for_worker(self):
-        walk = RobotAutoWalkService(Mock(), Mock(network_interface="test"))
-        walk._thread = Mock()
-        walk._thread.is_alive.return_value = True
-        status = walk.stop()
-        walk._thread.join.assert_not_called()
-        self.assertTrue(status["running"])
-        self.assertTrue(status["stop_requested"])
 
     def test_stop_interrupts_movement_wait_and_sends_zero_velocity(self):
         controller = RobotControlService(network_interface="test")

@@ -768,7 +768,7 @@ class RobotControlService:
             self._lock.release()
         return {"ok": True, "action": "custom_velocity", **self.status()}
 
-    def stream_velocity(self, target, *, stop_event: threading.Event, recheck_locomotion: bool = False, required_fsm_id: _typing38.Optional[int] = None) -> None:
+    def stream_velocity(self, target, *, stop_event: threading.Event, recheck_locomotion: bool = False) -> None:
         """Refresh bounded velocities without stopping between perception updates.
 
         target(elapsed_seconds) returns (vx, vy, omega), or None on completion.
@@ -780,16 +780,12 @@ class RobotControlService:
         self.last_stream_velocity = None
         previous = (0.0, 0.0, 0.0)
         last_tick = time.monotonic()
-        def check_mode():
-            self._require_locomotion(client)
-            if required_fsm_id is not None and self._last_fsm_id != required_fsm_id:
-                raise RobotControlStateError('Hand Control requires FSM %s.' % required_fsm_id)
         try:
             self._require_arm_ready()
             client = self._client_instance()
             if self._polishing_thread and self._polishing_thread.is_alive():
                 raise RobotControlBusyError("Release arm control first.")
-            check_mode()
+            self._require_locomotion(client)
             last_fsm_check = time.monotonic()
             # Start with one normal ramp increment rather than a near-zero
             # first command caused by measuring two adjacent clock reads.
@@ -799,7 +795,7 @@ class RobotControlService:
                 if recheck_locomotion and now - last_fsm_check >= 1.0:
                     # The separate command FSM reader performs a live check;
                     # failure exits through final zero, without retrying motion.
-                    check_mode()
+                    self._require_locomotion(client)
                     last_fsm_check = time.monotonic()
                 dt = min(max(now - last_tick, 0.0), STREAM_VELOCITY_DURATION)
                 last_tick = now
@@ -848,17 +844,6 @@ class RobotControlService:
                     self._set_result("stop", code=code)
             finally:
                 self._lock.release()
-
-    def confirm_hand_control_mode(self):
-        """Fresh read on the independent status client; never accept cached state."""
-        if not self._mode_poll_lock.acquire(blocking=False):
-            raise RobotControlBusyError('FSM read in progress; wait briefly and enable again.')
-        try:
-            fsm_id = self._mode_fsm_id()
-            if fsm_id != 811:
-                raise RobotControlStateError('Hand Control requires FSM 811; current FSM is %s.' % fsm_id)
-        finally:
-            self._mode_poll_lock.release()
 
     def mode(self) -> _typing38.Dict[str, object]:
         """Read background FSM on its own client without holding command locks."""

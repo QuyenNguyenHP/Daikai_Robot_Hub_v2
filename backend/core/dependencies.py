@@ -4,7 +4,6 @@ from fastapi import Request
 
 from backend.features.console.audio import RobotAudioService
 from backend.features.console.voice_ai import VoiceAIClient
-from backend.features.robot_navigation.auto_walk import RobotAutoWalkService
 from backend.features.system_services.service import RobotServiceManager
 from backend.features.teleoperation.service import RobotTeleoperationService
 from backend.shared.camera.video_streaming import VideoStreamingService
@@ -43,7 +42,3 @@ def video_streaming(request: Request) -> VideoStreamingService:
 
 def robot_stereo_detection(request: Request) -> RobotStereoDetectionService:
     return request.app.state.robot_stereo_detection
-
-
-def robot_auto_walk(request: Request) -> RobotAutoWalkService:
-    return request.app.state.robot_auto_walk

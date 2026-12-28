@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { getLidarMapUrl } from '../api.js'
+import { getLidarMapUrl } from '../api/lidar.js'
 
 export function useMapImage(version) {
   const [image, setImage] = useState(null)

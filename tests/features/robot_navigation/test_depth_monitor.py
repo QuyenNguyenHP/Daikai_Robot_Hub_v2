@@ -1,0 +1,55 @@
+"""D415 mount file and worker requests. No ROS, no robot motion."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import Mock
+
+from backend.features.robot_navigation.depth_monitor import DepthMonitor
+
+NORMAL = [0.0, -0.8660254, -0.5]
+
+
+class DepthMonitorTests(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.root = Path(directory.name)
+        self.request = Mock(return_value={'mount': {'normal': NORMAL, 'height': 1.3, 'forward': 0.0},
+                                          'floor_share': 0.6})
+        self.monitor = DepthMonitor(lambda name: {}, lambda name: self.root / name, lambda name: True, self.request)
+        self.monitor.mount_file = self.root / 'data' / 'mount.json'
+
+    def test_calibration_is_saved_applied_and_keeps_the_forward_offset(self):
+        self.assertIsNone(self.monitor.mount())
+        shown = self.monitor.calibrate()
+        self.assertAlmostEqual(shown['pitch_deg'], 30, delta=0.1)
+        self.monitor.set_forward(0.12)
+        self.monitor.calibrate()
+        self.assertEqual(self.monitor.mount()['forward'], 0.12)
+        self.assertEqual(json.loads((self.root / 'depth_mount.json').read_text())['forward'], 0.12)
+        self.assertEqual([call.args[0] for call in self.request.call_args_list],
+                         ['calibrate', 'mount', 'mount', 'calibrate', 'mount'])
+
+    def test_offset_needs_a_calibration_and_a_sane_value(self):
+        with self.assertRaises(ValueError):
+            self.monitor.set_forward(0.1)
+        self.monitor.calibrate()
+        with self.assertRaises(ValueError):
+            self.monitor.set_forward(0.9)
+
+    def test_implausible_calibration_is_not_saved(self):
+        self.request.return_value = {'mount': {'normal': NORMAL, 'height': 5, 'forward': 0}}
+        with self.assertRaises(ValueError):
+            self.monitor.calibrate()
+        self.assertIsNone(self.monitor.mount())
+
+    def test_prepare_removes_the_frame_of_an_earlier_session(self):
+        (self.root / 'depth.json').write_text('{}')
+        self.monitor.prepare()
+        self.assertFalse((self.root / 'depth.json').exists())
+        self.assertTrue((self.root / 'depth_requests').is_dir())
+
+
+if __name__ == '__main__':
+    unittest.main()

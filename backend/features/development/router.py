@@ -4,7 +4,6 @@ from fastapi import APIRouter, HTTPException, Request
 from starlette.concurrency import run_in_threadpool
 
 from backend.shared.control.coordination import (
-    gesture_running,
     motion_start_lock,
     navigation_running,
 )
@@ -27,13 +26,9 @@ async def development_control(command: DevelopmentCommand, request: Request):
         def execute():
             state = request.app.state
             with motion_start_lock(request):
-                if gesture_running(request):
-                    raise RuntimeError('Stop gesture control before using Development controls.')
                 if navigation_running(request):
                     raise RuntimeError('Stop lidar navigation before using Development controls.')
                 if command.action == "r1_control":
-                    if state.robot_auto_walk.status().get("running"):
-                        raise RuntimeError("Stop autonomous walking before switching controller.")
                     if state.robot_control.status().get("polishing_active"):
                         raise RuntimeError("Stop polishing before switching controller.")
                     if state.robot_teleoperation.status().get("running"):

@@ -21,7 +21,6 @@ from backend.features.lidar_slam.schemas import (
 )
 from backend.features.lidar_slam.service import Ros2LidarError, Ros2LidarService
 from backend.shared.control.coordination import (
-    gesture_running,
     motion_start_lock,
     navigation_running,
 )
@@ -36,12 +35,6 @@ def ros2_lidar(request: Request) -> Ros2LidarService:
 def lidar_payload(state, include_points=False):
     return dict(state.ros2_lidar.status(include_points=include_points),
                 motion=state.robot_navigation.status())
-
-
-def autonomous_motion_running(request):
-    state = request.app.state
-    return (navigation_running(request) or gesture_running(request)
-            or state.robot_auto_walk.status()['running'])
 
 
 @router.get('/api/robot/lidar/status')
@@ -74,8 +67,8 @@ def start_lidar(request: Request):
 @router.post('/api/robot/lidar/stop')
 def stop_lidar(request: Request):
     # Stopping disarms the gate, so autonomous motion must end first.
-    if autonomous_motion_running(request):
-        raise HTTPException(status_code=409, detail='Stop navigation, Auto Walk and Hand Control before stopping the lidar.')
+    if navigation_running(request):
+        raise HTTPException(status_code=409, detail='Stop navigation before stopping the lidar.')
     ros2_lidar(request).stop()
     return lidar_payload(request.app.state)
 
@@ -196,8 +189,8 @@ def start_session(request, start):
     try:
         with motion_start_lock(request):
             state = request.app.state
-            if gesture_running(request) or state.robot_auto_walk.status()['running'] or state.robot_teleoperation.status()['running']:
-                raise NavigationError('Stop Hand Control, Auto Walk and teleoperation before navigation.')
+            if state.robot_teleoperation.status()['running']:
+                raise NavigationError('Stop teleoperation before navigation.')
             control = state.robot_control.status()
             if control.get('busy') or control.get('polishing_active'):
                 raise NavigationError('Another robot control command is running.')

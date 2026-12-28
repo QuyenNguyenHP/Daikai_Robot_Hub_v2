@@ -5,8 +5,8 @@ Pure logic, no ROS. Used three ways:
 * baked into a second map (``compose``) that Nav2's planner costmap reads, so
   planned paths go around the zones; amcl keeps the clean map, because the
   lidar cannot see a zone;
-* by the Hub's autonomous gate (``apply``), which zeroes the linear part of an
-  Auto Walk, Hand Control or Navigation command that would move the robot's
+* by the Hub's autonomous gate (``apply``), which zeroes the linear part of a
+  Navigation command that would move the robot's
   footprint into a zone (turning stays allowed, and moving out is allowed);
 * to refuse navigation goals inside a zone (``footprint_violation``).
 """

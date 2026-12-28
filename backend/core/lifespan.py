@@ -12,8 +12,6 @@ from backend.features.console.voice_ai import VoiceAIClient
 from backend.features.development.service import DevelopmentService
 from backend.features.lidar_slam.navigation import RobotNavigationService
 from backend.features.lidar_slam.service import Ros2LidarService
-from backend.features.robot_navigation.auto_walk import RobotAutoWalkService
-from backend.features.robot_navigation.gesture import RobotGestureService
 from backend.features.system_services.service import RobotServiceManager
 from backend.features.teleoperation.service import RobotTeleoperationService
 from backend.shared.camera.ros2_camera import Ros2CameraService
@@ -43,25 +41,18 @@ async def lifespan(app: FastAPI):
     # Teleoperation reads the D415 colour stream from the ROS2 bridge.
     app.state.robot_teleoperation = RobotTeleoperationService(ros2_camera=app.state.ros2_camera)
     app.state.robot_stereo_detection = RobotStereoDetectionService(ros_camera=app.state.ros2_camera)
-    app.state.robot_gesture = RobotGestureService(app.state.ros2_camera, app.state.robot_control)
-    app.state.robot_auto_walk = RobotAutoWalkService(
-        app.state.robot_stereo_detection,
-        app.state.robot_control,
-    )
     app.state.ros2_lidar = Ros2LidarService()
-    # The lidar gate limits autonomous streams only (Auto Walk, Hand Control,
-    # Navigation); Console and Teleoperation commands do not use stream_velocity.
+    # The obstacle gate limits autonomous streams only (Navigation); Console and Teleoperation commands do not use stream_velocity.
     app.state.robot_control.autonomous_gate = app.state.ros2_lidar.autonomous_gate
     app.state.robot_navigation = RobotNavigationService(app.state.ros2_lidar, app.state.robot_control,
-                                                        imu=app.state.robot_imu.status)
+                                                        imu=app.state.robot_imu.status,
+                                                        camera=app.state.ros2_camera)
     app.state.robot_battery.start()
     app.state.robot_imu.start()
     try:
         yield
     finally:
         await run_in_threadpool(app.state.robot_navigation.shutdown)
-        await run_in_threadpool(app.state.robot_gesture.shutdown)
-        await run_in_threadpool(app.state.robot_auto_walk.shutdown)
         try:
             await run_in_threadpool(app.state.robot_development.shutdown)
         except Exception as exc:

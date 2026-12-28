@@ -5,7 +5,6 @@ import typing as _typing38
 from fastapi import APIRouter, HTTPException, Request
 
 from backend.core.dependencies import (
-    robot_auto_walk,
     robot_control,
     robot_teleoperation,
 )
@@ -16,7 +15,6 @@ from backend.features.teleoperation.xr_process import (
     validate_xr_cameras,
 )
 from backend.shared.control.coordination import (
-    gesture_running,
     motion_start_lock,
     navigation_running,
 )
@@ -41,8 +39,8 @@ def start_teleoperation(
     try:
         validate_xr_cameras(payload.cameras)
         with motion_start_lock(request):
-            if gesture_running(request) or robot_auto_walk(request).status()['running'] or navigation_running(request):
-                raise TeleoperationStateError('Stop gesture control, navigation and autonomous walking before teleoperation.')
+            if navigation_running(request):
+                raise TeleoperationStateError('Stop navigation before teleoperation.')
             mode = robot_control(request).mode()
             if mode.get("fsm_id") != 811:
                 raise TeleoperationStateError(

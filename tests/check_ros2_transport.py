@@ -62,7 +62,6 @@ def wait_for(predicate, timeout=15):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--recognition', action='store_true')
     args = parser.parse_args()
     rclpy.init()
     node = SyntheticCamera()
@@ -95,11 +94,6 @@ def main():
                     pass
                 capture.read(need_depth=False)  # RGB stays usable without depth.
                 node.publish_depth = True
-                if args.recognition and cycle == 0:
-                    service.start_gesture()
-                    wait_for(lambda: service.gesture().get('status') == 'NO_HAND', timeout=25)
-                    assert next(service.gesture_stream()).startswith(b'--frame')
-                    service.stop_gesture()
                 node.publish_color = False
                 time.sleep(0.6)
                 assert not service.status()['connected']
@@ -113,7 +107,7 @@ def main():
             service.stop()
             assert not service.status()['running']
         print(json.dumps({'cycles': 2, 'fresh_frames': frames, 'stale_depth_rejected': True,
-                          'stale_rgb_rejected': True, 'recognition_checked': args.recognition}))
+                          'stale_rgb_rejected': True}))
     except Exception:
         print(json.dumps(service.status()), file=sys.stderr, flush=True)
         raise

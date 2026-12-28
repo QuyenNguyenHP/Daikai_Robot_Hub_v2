@@ -1,15 +1,17 @@
 # Lidar, SLAM and navigation over ROS2 (Foxy)
 
 An RPLIDAR A2M12 on the robot's head (CP2102 USB serial, 256000 baud, 10 Hz,
-about 1,900 points per scan, 16 m range) supplies three features on the
-**Lidar & SLAM** page:
+about 1,900 points per scan, 16 m range) supplies the safety gate and SLAM on
+the **Lidar & SLAM** page and, together with the D415, auto navigation on the
+**Robot Navigation** page:
 
 1. **Safety gate.** While the lidar runs, autonomous movement cannot go into a
    blocked corridor (front, rear, left or right).
 2. **SLAM.** `slam_toolbox` builds a map and the map is saved. The robot
    publishes no odometry, so `rf2o_laser_odometry` estimates it from the laser.
 3. **Auto navigation.** Nav2 (`map_server`, `amcl`, planner, controller and
-   `bt_navigator`) drives to a goal picked on the map.
+   `bt_navigator`) drives to a goal picked on the map, around obstacles seen by
+   the lidar or the D415.
 
 ## Processes
 
@@ -24,7 +26,8 @@ default 42, localhost only). The Unitree backend process does not import
 | `driver` | Start lidar | [lidar.launch.py](features/lidar_slam/launch/lidar.launch.py): `sllidar_node` → `/scan`, static TF `base_link → laser`, `rf2o_laser_odometry` (`/scan_filtered` → `/odom`, TF `odom → base_link`) |
 | `worker` | Start lidar | [features/lidar_slam/worker.py](features/lidar_slam/worker.py): `/scan` → `/scan_filtered` (self-filter), scan/pose/map/plan/cmd_vel to `/dev/shm`, requests from the backend |
 | `slam` | Start mapping | [mapping.launch.py](features/lidar_slam/launch/mapping.launch.py): `slam_toolbox` online async (`map → odom`, `/map`) |
-| `slam` | Navigate on map | [navigation.launch.py](features/lidar_slam/launch/navigation.launch.py): `map_server` (clean map, `/map`) + `amcl` (`map → odom`), `nav_map_server` (map with keep-out zones, `/nav_map`, read by the global costmap), `controller_server` (Regulated Pure Pursuit), `planner_server` (NavFn), `recoveries_server` (Wait only), `bt_navigator`, lifecycle managers |
+| `slam` | Load map | [navigation.launch.py](features/lidar_slam/launch/navigation.launch.py): `map_server` (clean map, `/map`) + `amcl` (`map → odom`), `nav_map_server` (map with keep-out zones, `/nav_map`, read by the global costmap), `controller_server` (Regulated Pure Pursuit), `planner_server` (NavFn), `recoveries_server` (Wait only), `bt_navigator`, lifecycle managers |
+| `depth` | Load map | [depth_worker.py](features/robot_navigation/depth_worker.py): aligned D415 depth → `/depth_scan` for the costmaps, obstacles and picture to `/dev/shm` |
 
 **Self-filter.** The worker sets returns inside the robot box to infinity
 before SLAM, amcl and the costmaps see the scan. The default box is the gate
@@ -46,7 +49,7 @@ site data saved on the robot, so they are not tracked in git.
 
 **Node crashes.** If a node of the SLAM/Nav2 launch dies with an abnormal exit
 code, for example amcl with -11 (segfault), the page shows the error, the
-navigation session ends and the goal is cancelled. Press Navigate on map again.
+navigation session ends and the goal is cancelled. Press Load map again.
 The launch may write a core file (up to 1 GiB, at the kernel `core_pattern`,
 `/tmp/core.%e.%p` on the Orin), for a backtrace:
 `gdb /opt/ros/foxy/lib/nav2_amcl/amcl /tmp/core.amcl.<pid> -batch -ex bt`.
@@ -65,7 +68,7 @@ progress, the goal ends as ABORTED.
 ## Safety gate (autonomous only)
 
 `RobotControlService.stream_velocity` applies `Ros2LidarService.autonomous_gate`.
-Only Auto Walk, Hand Control and Navigation use `stream_velocity`. Console
+Only Navigation uses `stream_velocity`. Console
 buttons and Teleoperation do not pass through the gate.
 
 - **Armed** from **Start lidar** until **Stop lidar**. While armed, a scan older
@@ -89,8 +92,39 @@ buttons and Teleoperation do not pass through the gate.
   map pose younger than 1 s, `vx`/`vy` are zeroed.
 
 **Limit:** the scan plane is at head height. Tables, chairs, steps, boxes and
-people sitting on the floor below that plane are **not** seen. Keep the remote
-stop ready and use the D415 depth (Auto Walk) for low obstacles.
+people sitting on the floor below that plane are **not** seen by the lidar. The
+D415 covers them ahead of the robot only. Keep the remote stop ready.
+
+## D415 obstacles
+
+The D415 sits on the head and looks ahead and down. While a map is loaded,
+[depth_worker.py](features/robot_navigation/depth_worker.py) processes the newest
+aligned depth image at 10 Hz ([depth_obstacles.py](features/robot_navigation/depth_obstacles.py)):
+
+1. **Floor.** The calibration gives camera height and tilt. Each frame is adjusted
+   to the floor it sees (at most 6° and 8 cm), because the robot sways.
+2. **Obstacles** are points more than 10 cm (14.5 cm at 3 m) above the floor and
+   below 1.5 m, within 3 m, with at least 4 points in a 5 cm cell.
+3. **Memory.** A low obstacle leaves the picture before the robot reaches it. Its
+   cells are kept in `odom` until the camera sees floor there again, or for 30 s.
+4. **Output.** `/depth_scan` feeds a `depth_layer` in both costmaps. It is separate
+   from the lidar layer, whose rays pass above low obstacles and would clear them.
+
+The Hub gate applies the same corridors and stop distances to these obstacles. It
+sends a zero command when the depth is older than 0.6 s, the floor is not
+calibrated, or there is no odometry. When less than 10% of the picture has depth
+(covered, or against a wall) only turning is allowed.
+
+**Calibrate floor** needs the robot standing still in front of about 2 m of clear,
+flat floor. Repeat it when the camera or head moves. The camera is assumed to face
+straight ahead. **Camera ahead of robot centre** is entered by hand; 0 makes
+obstacles look closer than they are, which is the safe side. A tilt of about 30°
+shows the floor from about 1 m ahead; a level camera would only see it from more
+than 3 m, too late for low obstacles.
+
+**Limits:** nothing beside or behind the robot, glass, mirrors and shiny or black
+surfaces, steps down, objects lower than about 10-15 cm, and new obstacles that
+appear closer than the visible floor.
 
 ## Map editor and keep-out zones
 
@@ -104,14 +138,14 @@ The **Map editor & keep-out zones** panel on the Lidar page opens a saved map
 - **Keep-out zones** are axis-aligned rectangles in the map frame, stored next
   to the map as `NAME.zones.json` (`PUT /maps/{name}/zones`, at most 50, each
   at least 5 cm per side). Logic: [features/lidar_slam/keepout.py](features/lidar_slam/keepout.py).
-  - **Nav2.** Navigate on map writes a planner copy of the map with each zone
+  - **Nav2.** Load map writes a planner copy of the map with each zone
     grown by the larger body half-size plus 0.10 m and painted as wall. It is
     served by `nav_map_server` on `/nav_map`, which the global costmap reads,
     so paths go around the zones. amcl keeps the clean `/map`, because the
     lidar cannot see a zone. Saving zones on the active map reloads the
     planner copy through `load_map`.
-  - **Hub gate.** On the active navigation map, Navigation, Auto Walk and Hand
-    Control cannot move into a zone. The command is projected 1 s ahead (at
+  - **Hub gate.** On the active navigation map, Navigation cannot
+    move into a zone. The command is projected 1 s ahead (at
     least 0.3 m) with a 0.10 m margin. If the footprint would go deeper into a
     zone, `vx`/`vy` are zeroed. Turning, and moving out of a zone, stay
     allowed. New zones apply at once.
@@ -132,12 +166,13 @@ The **Map editor & keep-out zones** panel on the Lidar page opens a saved map
 - the goal is active in Nav2 (SUCCEEDED, ABORTED or PREEMPTED ends the session),
 - the session is younger than 10 minutes.
 
-Velocity is clamped to the page limits (default 0.4 m/s and 0.9 rad/s, at most
+Velocity is clamped to the page limits (default 0.4 m/s and 1.0 rad/s, at most
 0.5 m/s and 1.0 rad/s), with no lateral motion. When a
 session ends without reaching the goal, the goal is cancelled. Start requires
-navigation mode, a fresh scan, the gate enabled and a map pose younger than
-1 s. Navigation, Auto Walk, Hand Control, Teleoperation and the Development
-handover exclude one another.
+navigation mode, a fresh scan, usable D415 depth, the gate enabled and a map pose
+younger than 1 s. The D415 camera cannot be stopped during a session. Navigation,
+Teleoperation, arm actions and the Development handover exclude one another; the
+Console Stop button ends navigation.
 
 Each session keeps a read-only trace at 5 Hz, until the next session starts:
 Nav2's `cmd_vel`, the command within the page limits (`command`), the gate
@@ -156,7 +191,7 @@ stuck at its first step (0.05 m/s with 0.5 m/s²; around 0.25 m/s with 2.5 m/s²
 `config/nav2.yaml` are therefore high, and the minimum approach and turning
 speeds are 0.4 m/s. The R1 also ignores small commands: in a trace, an in-place
 turn at 0.5 rad/s left the IMU yaw rate near 0. Nav2 therefore drives at
-0.4 m/s (also the minimum) and turns in place at 0.9 rad/s. The R1 locomotion
+0.4 m/s (also the minimum) and turns in place at 1.0 rad/s. The R1 locomotion
 controller does the ramping.
 
 **Drawn path.** **Draw path** takes up to 50 clicked points.
@@ -167,12 +202,20 @@ the body needs to turn on the spot (0.41 m with the default footprint; relaxed
 for the first 0.6 m if the robot already stands closer), or comes within 0.5 m
 of itself. `POST /api/robot/navigation/path/check` previews it and sends nothing;
 `path/start` checks again from the current pose. The worker sends the path to
-Nav2's `FollowPath` action, without the planner, so there is no detour: at an
-obstacle the robot stops, continues if the way clears, and the session ends as
-ABORTED when Nav2 sees a collision ahead or no progress for 30 s. Nav2 fixes the
+Nav2's `FollowPath` action and watches the next 2.5 m for lidar or D415 points
+that are not walls of the map. When one is within 0.45 m of the path, it asks
+Nav2's planner for a way to the path behind the obstacle, and the robot follows
+the drawn path again from there ([detour.py](features/robot_navigation/detour.py)).
+Without a way around, or with an obstacle on the end of the path, the robot waits
+and asks again every 2 s; the session ends as ABORTED after 30 s without progress. Nav2 fixes the
 path end in `odom`, so the worker sends the same path again when localization
 moves `map -> odom`. Lease, speed limits, gate, Stop and trace are the same as
 for a goal.
+
+**At an obstacle.** The gate zeroes `vx` when the front corridor is blocked, and
+the R1 ignores the small `wz` of a curve. When the plan bends, the Hub therefore
+turns the robot in place (to the right, at most about one turn) until the front is
+clear. When the plan goes straight on, or there is no way around, it stands still.
 
 **Right turns only.** When `vx` is 0 the Hub always sends `wz` negative
 (clockwise), so a small correction to the left becomes almost a full turn to the
@@ -196,7 +239,8 @@ goal heading and turning back to the goal point (+0.9/-0.9 rad/s). Keep
    gate footprint.
 2. **Start mapping**, then walk the robot slowly through the area with the
    Console or the remote. Then enter a name and press **Save map**.
-3. **Navigate on map**. amcl starts at the map origin, which is where mapping
+3. On **Robot Navigation**, start the D415 and press **Load map**. The first time,
+   press **Calibrate floor**. amcl starts at the map origin, which is where mapping
    began, facing the same way. The backend then localizes once on its own:
    as soon as amcl reports a pose (up to 60 s) it runs Auto localize. It
    does not retry; if the fit is poor it shows the reason. Goals are refused
@@ -220,7 +264,7 @@ backend waits 2 s for the robot to settle, then localizes. New goals are refused
 until it finishes, and the robot should not be moved meanwhile. A poor fit keeps
 the current amcl pose and shows the reason.
 
-It also runs once automatically after each **Navigate on map** (pass
+It also runs once automatically after each **Load map** (pass
 `auto_localize: false` to `/api/robot/lidar/mode` to skip it), and on demand
 with the button. A mode change or Stop lidar while it waits cancels it, so a
 pose found on one map is never applied to another. The state is in the
@@ -252,6 +296,7 @@ never moves the robot. It is refused while a navigation session runs.
 | `R1_LIDAR_SELF_BOX` | `0.23,0.23,0.33` | robot box removed from the scan: front, rear, half width (m) |
 | `R1_LIDAR_WS` | `~/ros2_lidar_ws` | colcon workspace (its `install` is overlaid) |
 | `R1_MAPS_DIR` | `data/maps` | |
+| `R1_D415_MOUNT` | `data/d415_mount.json` | D415 calibration, written by the page |
 | `R1_ROS_PREFIX`, `R1_ROS_PYTHON`, `R1_ROS_RMW_IMPLEMENTATION`, `R1_CAMERA_ROS_DOMAIN_ID` | as for the camera | see [ROS2.md](ROS2.md) |
 
 ## Installing on the Orin (no sudo)
@@ -276,6 +321,8 @@ python3 -m unittest discover -s tests -p test_lidar_navigation.py
 python3 -m unittest discover -s tests -p test_keepout_maps.py
 python3 -m unittest discover -s tests -p test_drawn_path.py
 python3 -m unittest discover -s tests -p test_scan_matching.py
+python3 -m unittest discover -s tests -p test_depth_obstacles.py
+python3 -m unittest discover -s tests -p test_depth_monitor.py
 ```
 
 These tests use files and mocks only, with no ROS and no robot motion. A

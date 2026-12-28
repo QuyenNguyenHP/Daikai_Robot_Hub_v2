@@ -207,7 +207,8 @@ class ServiceTests(unittest.TestCase):
 
     def navigation(self, lidar):
         lidar.status.return_value = {'mode': 'navigation', 'running': True, 'pose': {'age_s': 0.1},
-                                     'gate': {'fresh': True, 'enabled': True}}
+                                     'gate': {'fresh': True, 'enabled': True},
+                                     'depth': {'ready': True, 'reason': None}}
         return RobotNavigationService(lidar, Mock(network_interface='test'))
 
     def test_session_uses_the_path_and_not_a_goal(self):
@@ -247,7 +248,7 @@ class ServiceTests(unittest.TestCase):
         app.state.ros2_lidar._request.assert_not_called()       # a check sends nothing
 
         idle = Mock(**{'status.return_value': {'running': False}})
-        app.state.robot_gesture = app.state.robot_auto_walk = app.state.robot_teleoperation = idle
+        app.state.robot_teleoperation = idle
         app.state.robot_control = Mock(**{'status.return_value': {'busy': False, 'polishing_active': False}})
         app.state.robot_development = Mock(switcher=None)
         app.state.robot_navigation = Mock(**{'status.return_value': {'running': False},

@@ -297,7 +297,7 @@ IDs rather than the SDK's static G1 gesture map (`clamp` is displayed as Clap).
 checks current FSM **811**, reloads the firmware action list, validates the ID,
 and calls `ExecuteAction`. It does not automatically change modes. Commands
 share the locomotion lock and are rejected during polishing, teleoperation, or
-autonomous walking. After dispatch, a 5-second cooldown prevents another action
+navigation. After dispatch, a 5-second cooldown prevents another action
 or normal movement command; stop and stance/zero-torque commands remain
 available. Acceptance is reported separately from completion because the arm
 service has no completion event. Tests mock the robot clients and never send
@@ -347,13 +347,12 @@ Console and Robot Navigation default to Intel RealSense D415 over ROS2.
 Start the shared camera from System Services. The active profile determines
 the available streams. The camera driver runs in a separate process.
 
-Robot Navigation owns the Hand Control panel. Its Enable button requests
-hardware control subject to the live locomotion gates. Lowering a hand can
-leave the most recent direction active while fresh images arrive. Keep a
-remote stop available. See [ROS2.md](ROS2.md) for topics and verification.
+Robot Navigation reads the aligned depth in its own ROS2 process. See
+[LIDAR_ROS2.md](LIDAR_ROS2.md) for navigation and [ROS2.md](ROS2.md) for topics
+and verification.
 
 Robot stereo/RTP remains an optional source in the Camera selector; stop views
-and walking before switching. Set `R1_CAMERA_SOURCE=stereo` to choose it at startup.
+before switching. Set `R1_CAMERA_SOURCE=stereo` to choose it at startup.
 YOLO/face recognition remain in their own bounded inference worker. Native RGB
 is never replaced by an aligned depth image. Console skips metric XYZ/heatmap
 work when depth is not requested, while the ROS driver keeps all enabled sensor
@@ -363,40 +362,13 @@ The shared vision worker is paced at a maximum of 20 processed/output frames per
 second, including AI submissions and JPEG encoding. Camera capture retains a
 supported SDK hardware profile; a 20 FPS hardware profile is not requested.
 
-Stop requests acknowledge cancellation without waiting for a walking/camera
-thread to join. Walking waits are interruptible and send zero velocity when
+Stop requests acknowledge cancellation without waiting for a movement/camera
+thread to join. Movement waits are interruptible and send zero velocity when
 cancelled; a pending Unitree RPC still has to finish or time out. WebSocket
-status exposes `stop_requested` until the worker actually exits. Releasing a
-walk's depth consumer leaves any visible monitor running and does not join it.
+status exposes `stop_requested` until the worker actually exits.
 
 Frontend stop requests time out after eight seconds with an explicit warning
-that the action may still be pending. Walking and distance-monitor buttons use
-separate pending states, so a monitor request does not block Stop walking.
-Distance streams detach while their stop request is pending. Camera stop
+that the action may still be pending. Camera streams
+detach while their stop request is pending. Camera stop
 endpoints run directly on the event loop to avoid waiting behind streaming
 thread-pool work; they only signal cancellation and return the current status.
-
-### Follow the marker
-
-In **Autonomous Walk**, select **Follow the marker**, set **Follow distance**
-(default 0.6 m), then press **Start following marker**. Use the supplied ArUco
-`DICT_4X4_50`, ID `0`, printed at any suitable side length. Both robot
-stereo and D415 use the shared metric depth pipeline: the marker size is a print
-reference, not a monocular distance calibration. OpenCV must include `cv2.aruco`.
-The left camera preview highlights the target while following.
-
-The robot turns toward the target using a continuous velocity stream refreshed
-with a 50 ms wait between synchronous RPC calls, with a 1-second expiry on each command. It stops advancing within 5 cm above the requested distance and resumes only
-once more than 10 cm above it, to avoid gait chatter from depth noise. It does
-not reverse. Forward requests use a 0.06 m/s minimum when approaching, capped
-by the selected forward speed and ramped by the shared stream. Status includes
-the requested velocity and the reason forward motion is inhibited.
-Large bearing errors or an obstructed/unreliable center corridor inhibit forward
-movement. Missing markers or invalid target depth leave it waiting stopped;
-fresh target observations resume following. Stale frames stop motion until fresh depth returns. Camera errors end the session. **Stop walking** cancels movement and releases the
-camera consumer. Follow mode runs until stopped. Obstacle avoidance uses forward/turn time
-budgets (seconds) instead of discrete movement counts.
-
-The existing `/api/robot/auto-walk/start` endpoint accepts `mode` (`avoid` or
-`follow_marker`) and `follow_distance_m` (0.6–3 m), alongside existing speed and
-clearance settings. Status/WebSocket events report marker distance and bearing.

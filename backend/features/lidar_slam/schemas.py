@@ -58,7 +58,7 @@ class PoseRequest(BaseModel):
 
 class NavigationGoalRequest(PoseRequest):
     max_linear: float = Field(default=0.4, gt=0, le=0.5)
-    max_turn: float = Field(default=0.9, gt=0, le=1.0)
+    max_turn: float = Field(default=1.0, gt=0, le=1.0)
 
 
 class PathPoint(BaseModel):
@@ -74,7 +74,7 @@ class NavigationPathCheckRequest(BaseModel):
 
 class NavigationPathRequest(NavigationPathCheckRequest):
     max_linear: float = Field(default=0.4, gt=0, le=0.5)
-    max_turn: float = Field(default=0.9, gt=0, le=1.0)
+    max_turn: float = Field(default=1.0, gt=0, le=1.0)
 
 
 class NavigationHeartbeatRequest(BaseModel):

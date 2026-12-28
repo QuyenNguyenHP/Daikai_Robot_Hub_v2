@@ -26,7 +26,7 @@ import rclpy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
 from geometry_msgs.msg import PoseStamped
-from nav2_msgs.action import FollowPath, NavigateToPose
+from nav2_msgs.action import ComputePathToPose, FollowPath, NavigateToPose
 from nav2_msgs.srv import LoadMap
 from nav_msgs.msg import OccupancyGrid
 from nav_msgs.msg import Path as NavPath
@@ -40,6 +40,8 @@ from tf2_ros.buffer import Buffer
 from tf2_ros.transform_listener import TransformListener
 
 from backend.features.lidar_slam.path_follower import PathFollower
+from backend.features.robot_navigation import detour
+from backend.features.robot_navigation.depth_obstacles import transform
 
 SENSOR_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST)
 FILTERED_QOS = QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE, history=HistoryPolicy.KEEP_LAST)
@@ -57,6 +59,12 @@ PATH_UPDATE_M = 0.05
 PATH_UPDATE_RAD = math.radians(2)
 PATH_UPDATE_PERIOD_S = 1.0
 PATH_UPDATE_END_M = 0.7
+# Unexpected obstacles on a drawn path: how often to look, and to ask again after no way was found.
+DETOUR_PERIOD_S = 0.5
+DETOUR_RETRY_S = 2.0
+DETOUR_TIMEOUT_S = 5.0
+DETOUR_REACH_M = 3.5
+OBSTACLE_MAX_AGE_S = 0.6
 
 
 def atomic_write(path, data, binary=False):
@@ -124,11 +132,18 @@ class LidarBridge(Node):
         self.grid_pending = False
         self.last_map_write = 0.0
         self.map_version = 0
-        self.nav = {'state': 'IDLE', 'goal': None, 'plan': [], 'cmd_vel': None, 'status_text': ''}
+        self.nav = {'state': 'IDLE', 'goal': None, 'plan': [], 'cmd_vel': None, 'status_text': '',
+                    'detour': None}
         self.goal_handle = None
         self.goal_serial = 0
         self.follower = None            # drawn path in progress
         self.path_poses = []
+        self.path_planned = []          # True for poses of a detour
+        self.path_changed = False
+        self.occupied = None            # walls of /map as a boolean grid
+        self.scan_points = (0.0, np.empty((0, 2)))
+        self.next_detour = 0.0
+        self.planning = None            # time of the open planner request
         self.path_sent = None           # (time, map -> odom) of the last send
         self.scan_count = 0
         self.rate_started = time.monotonic()
@@ -138,6 +153,7 @@ class LidarBridge(Node):
         self.initial = self.create_publisher(PoseWithCovarianceStamped, '/initialpose', 1)
         self.navigator = ActionClient(self, NavigateToPose, 'navigate_to_pose')
         self.path_client = ActionClient(self, FollowPath, 'follow_path')
+        self.planner_client = ActionClient(self, ComputePathToPose, 'compute_path_to_pose')
         self.nav_map_loader = self.create_client(LoadMap, '/nav_map_server/load_map')
         self.create_subscription(LaserScan, '/scan', self.on_scan, SENSOR_QOS)
         self.create_subscription(OccupancyGrid, '/map', self.on_map, MAP_QOS)
@@ -170,6 +186,7 @@ class LidarBridge(Node):
         first = np.ones(order.size, dtype=bool)
         first[1:] = bins[order][1:] != bins[order][:-1]
         chosen = order[first]
+        self.scan_points = (received, np.stack((x[chosen], y[chosen]), axis=1))
         self.scan_count += 1
         elapsed = received - self.rate_started
         if elapsed >= 2.0:
@@ -187,6 +204,7 @@ class LidarBridge(Node):
     def on_map(self, grid):
         self.grid = grid
         self.grid_pending = True
+        self.occupied = np.asarray(grid.data, dtype=np.int8).reshape(grid.info.height, grid.info.width) >= 65
 
     def on_cmd_vel(self, twist):
         self.nav['cmd_vel'] = {'vx': twist.linear.x, 'vy': twist.linear.y, 'wz': twist.angular.z,
@@ -272,6 +290,11 @@ class LidarBridge(Node):
     def update_path(self, now):
         if self.follower is None or not self.follower.active or self.follower.handle is None:
             return
+        self.look_for_detour(now)
+        if self.path_changed:
+            if self.follower.submit():
+                self.path_changed = False
+            return
         sent_at, old = self.path_sent
         if now - sent_at < PATH_UPDATE_PERIOD_S:
             return
@@ -292,8 +315,105 @@ class LidarBridge(Node):
                 and (moved > PATH_UPDATE_M or turned > PATH_UPDATE_RAD)):
             self.follower.submit()
 
+    def new_obstacles(self, now, robot):
+        """Lidar and D415 points near the robot (map frame) that are not mapped walls."""
+        found = []
+        at, points = self.scan_points
+        if now - at <= OBSTACLE_MAX_AGE_S:
+            found.append(points)
+        try:
+            depth = json.loads((self.directory / 'depth.json').read_text())
+            if now - depth['captured_at'] <= OBSTACLE_MAX_AGE_S and depth.get('points'):
+                found.append(np.asarray(depth['points'], dtype=float))
+        except (OSError, ValueError, KeyError, TypeError):
+            pass
+        if not found or self.occupied is None:
+            return []
+        points = np.concatenate(found)
+        points = points[np.hypot(points[:, 0], points[:, 1]) <= DETOUR_REACH_M]
+        info = self.grid.info
+        return detour.unexpected(transform(points, robot), self.occupied, info.resolution,
+                                 (info.origin.position.x, info.origin.position.y))
+
+    def set_detour(self, state):
+        if self.nav.get('detour') != state:
+            self.nav['detour'] = state
+            self.write_nav()
+
+    def look_for_detour(self, now):
+        """Ask Nav2's planner for a way around an obstacle on the drawn path."""
+        if self.planning is not None:
+            if now - self.planning <= DETOUR_TIMEOUT_S:
+                return
+            self.planning = None
+            self.next_detour = now + DETOUR_RETRY_S
+        if now < self.next_detour:
+            return
+        self.next_detour = now + DETOUR_PERIOD_S
+        try:
+            found = self.tf.lookup_transform('map', 'base_link', Time()).transform
+        except Exception:      # no localization now
+            return
+        robot = (found.translation.x, found.translation.y, yaw_of(found.rotation))
+        index = detour.check(self.path_poses, self.path_planned, robot, self.new_obstacles(now, robot))
+        if index is None:
+            self.set_detour('around' if any(self.path_planned) else None)
+            return
+        if index == 'end' or not self.planner_client.server_is_ready():
+            self.set_detour('blocked')
+            return
+        x, y, yaw = self.path_poses[index]
+        goal = ComputePathToPose.Goal()
+        target = goal.pose if hasattr(goal, 'pose') else goal.goal      # Foxy, later distros
+        target.header.frame_id = 'map'
+        target.header.stamp = self.get_clock().now().to_msg()
+        self.pose_message({'x': x, 'y': y, 'yaw': yaw}, target.pose)
+        goal.planner_id = 'GridBased'
+        self.planning = now
+        follower = self.follower
+        self.planner_client.send_goal_async(goal).add_done_callback(
+            lambda f: self.detour_accepted(f, follower, now, index))
+
+    def detour_failed(self, follower, asked, text):
+        if follower is self.follower and self.planning == asked:
+            self.planning = None
+            self.next_detour = time.monotonic() + DETOUR_RETRY_S
+            self.get_logger().info('No detour: %s' % text)
+            self.set_detour('blocked')
+
+    def detour_accepted(self, future, follower, asked, index):
+        try:
+            handle = future.result()
+            if not handle.accepted:
+                raise RuntimeError('rejected by planner_server')
+        except Exception as exc:
+            self.detour_failed(follower, asked, exc)
+            return
+        handle.get_result_async().add_done_callback(lambda f: self.detour_planned(f, follower, asked, index))
+
+    def detour_planned(self, future, follower, asked, index):
+        if follower is not self.follower or not follower.active or self.planning != asked:
+            return                      # the path ended or the request timed out
+        try:
+            result = future.result()
+            if result.status != GoalStatus.STATUS_SUCCEEDED:
+                raise RuntimeError('the planner found no way around the obstacle')
+            way = [(p.pose.position.x, p.pose.position.y) for p in result.result.path.poses]
+            poses, planned = detour.splice(self.path_poses, self.path_planned, index, way)
+        except Exception as exc:
+            self.detour_failed(follower, asked, exc)
+            return
+        self.planning = None
+        self.path_poses, self.path_planned = poses, planned
+        self.path_changed = True
+        self.nav['plan'] = [pose[:2] for pose in poses[::5] + poses[-1:]]
+        self.set_detour('around')
+
     def end_path(self):
         follower, self.follower = self.follower, None
+        self.planning = None
+        self.path_changed = False
+        self.nav['detour'] = None
         if follower is not None and follower.active:
             follower.cancel()
 
@@ -368,6 +488,8 @@ class LidarBridge(Node):
             self.goal_serial += 1           # ignore late answers of an earlier goal
             self.goal_handle = None
             self.path_poses = poses
+            self.path_planned = [False] * len(poses)
+            self.next_detour = 0.0
             follower = PathFollower(self.send_path, lambda state, text: self.path_report(follower, state, text),
                                     lambda status: STATUS_NAMES.get(status, str(status)))
             self.follower = follower
@@ -414,6 +536,7 @@ class LidarBridge(Node):
             self.goal_serial += 1
             self.goal_handle = None
             self.grid = None
+            self.occupied = None
             self.nav.update(state='IDLE', goal=None, plan=[], cmd_vel=None, status_text='')
             self.write_nav()
             return None

@@ -98,6 +98,8 @@ class ServiceZoneTests(unittest.TestCase):
         now = time.monotonic()
         (directory / 'scan.json').write_text(json.dumps({'received_at': now, 'points': [list(p) for p in points]}))
         (directory / 'pose.json').write_text(json.dumps({'x': pose[0], 'y': pose[1], 'yaw': pose[2], 'updated_at': now}))
+        (directory / 'depth.json').write_text(json.dumps(
+            {'captured_at': now, 'calibrated': True, 'pose_ok': True, 'points': []}))
 
     def test_navigation_launches_with_a_planner_map_that_contains_the_zones(self):
         service = self.service()

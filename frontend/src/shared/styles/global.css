@@ -86,7 +86,6 @@ main { max-width: 1440px; margin: 0 auto; padding: 48px clamp(18px, 4vw, 64px) 7
 .system-services-page { width: 100%; max-width: 1080px; min-height: calc(100vh - 194px); margin: 0 auto; }
 .system-services-page .services-panel { min-height: calc(100vh - 194px); display: flex; flex-direction: column; }
 .system-services-page .services-list { flex: none; max-height: none; overflow: visible; align-content: start; }
-.object-distance-page { display: grid; gap: 20px; }
 .model-loading-overlay { position: fixed; inset: 76px 0 0; z-index: 40; display: grid; place-items: center; padding: 20px; background: rgba(3, 9, 16, .72); backdrop-filter: blur(5px); }
 .model-loading-content { min-width: min(340px, 90vw); display: grid; justify-items: center; gap: 9px; padding: 28px; border-radius: 18px; color: #e7edf7; background: linear-gradient(145deg, rgba(18, 34, 53, .98), rgba(9, 20, 34, .98)); border: 1px solid var(--panel-border); box-shadow: 0 25px 70px rgba(0, 0, 0, .45); }
 .model-loading-content strong { margin-top: 7px; font: 600 16px Inter, sans-serif; }
@@ -98,29 +97,6 @@ main { max-width: 1440px; margin: 0 auto; padding: 48px clamp(18px, 4vw, 64px) 7
 .stereo-page-heading > div > p:last-child { max-width: 730px; margin: 0; color: var(--muted); font-size: 12px; line-height: 1.55; }
 .stereo-page-actions { display: flex; align-items: center; gap: 10px; flex: 0 0 auto; }
 .stereo-page-error { margin: 0; }
-.auto-walk-panel { padding: 20px; }
-.auto-walk-heading { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; }
-.auto-walk-heading h2 { margin: 4px 0; font: 600 20px Inter, sans-serif; }
-.auto-walk-heading p:last-child { margin: 0; color: var(--muted); font-size: 11px; }
-.auto-walk-settings { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 8px; margin-top: 16px; }
-.auto-walk-settings label > span { display: block; margin-bottom: 6px; color: var(--muted); font-size: 10px; }
-.auto-walk-settings label > div { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; overflow: hidden; border: 1px solid var(--panel-border); border-radius: 10px; background: rgba(6, 15, 26, .55); }
-.auto-walk-settings input { min-width: 0; width: 100%; padding: 8px 9px; color: #e7edf7; border: 0; outline: 0; background: transparent; }
-.auto-walk-settings small { padding: 0 10px; color: var(--cyan); font-size: 10px; }
-.auto-walk-status { display: flex; align-items: center; justify-content: space-between; gap: 18px; margin-top: 16px; padding: 13px; border-radius: 11px; background: rgba(6, 15, 26, .55); border: 1px solid var(--panel-border); }
-.auto-walk-event { display: grid; gap: 3px; }
-.auto-walk-event strong { color: #dce6f2; font-size: 12px; }
-.auto-walk-event.step strong, .auto-walk-event.complete strong { color: #7cebd1; }
-.auto-walk-event.turn strong { color: #ffd381; }
-.auto-walk-event.blocked strong { color: #ff8d97; }
-.auto-walk-event span { color: var(--muted); font-size: 10px; }
-.auto-walk-actions { flex: 0 0 auto; }
-.auto-walk-history { display: grid; gap: 6px; margin-top: 10px; }
-.auto-walk-history > div { display: grid; grid-template-columns: 85px minmax(0, 1fr); gap: 10px; padding: 8px 10px; border-left: 3px solid #7cebd1; border-radius: 7px; background: rgba(6, 15, 26, .4); font-size: 10px; }
-.auto-walk-history > div.turn { border-left-color: #ffd381; }
-.auto-walk-history span { color: var(--muted); }
-.auto-walk-log { margin-top: 12px; color: var(--muted); font-size: 10px; }
-.auto-walk-log pre { max-height: 160px; overflow: auto; padding: 10px; border-radius: 8px; white-space: pre-wrap; background: #03080f; }
 .stereo-class-editor { display: grid; grid-template-columns: minmax(220px, .45fr) minmax(0, 1.55fr); align-items: end; gap: 24px; padding: 18px 20px; }
 .stereo-class-editor h2 { margin: 4px 0 3px; font: 600 17px Inter, sans-serif; }
 .stereo-class-editor > div > p:last-child { margin: 0; color: var(--muted); font-size: 10px; }
@@ -128,10 +104,6 @@ main { max-width: 1440px; margin: 0 auto; padding: 48px clamp(18px, 4vw, 64px) 7
 .default-object-list { display: flex; flex-wrap: wrap; gap: 7px; }
 .default-object-list span { padding: 7px 10px; border: 1px solid var(--panel-border); border-radius: 999px; color: var(--cyan); background: rgba(6, 15, 26, .55); font-size: 10px; }
 .stereo-monitor-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
-.autonomous-distance-grid { grid-template-columns: minmax(0, 1.35fr) minmax(320px, .65fr); align-items: start; }
-.distance-camera-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 20px; }
-.center-corridor-panel h2 { margin: 7px 0; color: #7cebd1; font: 600 22px Inter, sans-serif; }
-.center-corridor-panel > p:not(.eyebrow) { color: var(--muted); font-size: 11px; line-height: 1.5; }
 .stereo-monitor-panel { min-width: 0; padding: 18px; }
 .stereo-monitor-heading { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 14px; }
 .stereo-monitor-heading h2 { margin: 4px 0 0; font: 600 17px Inter, sans-serif; }
@@ -155,4 +127,3 @@ main { max-width: 1440px; margin: 0 auto; padding: 48px clamp(18px, 4vw, 64px) 7
 .stereo-detection-row strong { color: #dce6f2; font-size: 12px; }
 .stereo-detection-row small { margin-top: 2px; color: var(--muted); font-size: 9px; }
 .stereo-detection-row b { color: #7cebd1; font: 600 12px Inter, sans-serif; }
-.stereo-safety-note { margin: 0; color: #9baabc; font-size: 10px; line-height: 1.5; text-align: center; }

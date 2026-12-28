@@ -18,7 +18,7 @@ from backend.shared.camera.video_streaming import (
     VideoStreamingError,
     VideoStreamingStateError,
 )
-from backend.shared.control.coordination import gesture_running, motion_start_lock
+from backend.shared.control.coordination import navigation_running
 
 router = APIRouter()
 
@@ -90,9 +90,7 @@ def stop_video_stream(request: Request) -> _typing38.Dict[str, object]:
 
 
 def ros2_status(request):
-    return dict(request.app.state.ros2_camera.status(),
-                motion=request.app.state.robot_gesture.status(),
-                gesture=request.app.state.ros2_camera.gesture())
+    return request.app.state.ros2_camera.status()
 
 
 @router.get('/api/robot/ros2/status')
@@ -106,8 +104,7 @@ async def ros2_websocket(websocket: WebSocket):
     try:
         while True:
             state = websocket.app.state
-            await websocket.send_json(dict(state.ros2_camera.status(), motion=state.robot_gesture.status(),
-                                           gesture=state.ros2_camera.gesture()))
+            await websocket.send_json(state.ros2_camera.status())
             await asyncio.sleep(0.5)
     except (WebSocketDisconnect, RuntimeError):
         return
@@ -127,38 +124,9 @@ def start_ros2_camera(request: Request, payload: Ros2StartRequest):
 def stop_ros2_camera(request: Request):
     try:
         with request.app.state.camera_start_lock:
-            if gesture_running(request):
-                raise Ros2CameraError('Stop gesture control first.')
+            if navigation_running(request):
+                raise Ros2CameraError('Stop navigation first.')
             request.app.state.ros2_camera.stop()
         return ros2_status(request)
     except Ros2CameraError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.post('/api/robot/ros2/gesture/start')
-def start_ros2_gesture(request: Request):
-    try:
-        with request.app.state.camera_start_lock:
-            request.app.state.ros2_camera.start_gesture()
-        return ros2_status(request)
-    except Ros2CameraError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.post('/api/robot/ros2/gesture/stop')
-def stop_ros2_gesture(request: Request):
-    try:
-        with motion_start_lock(request), request.app.state.camera_start_lock:
-            request.app.state.ros2_camera.stop_gesture()
-        return ros2_status(request)
-    except Ros2CameraError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.get('/api/robot/ros2/gesture/feed')
-def ros2_gesture_feed(request: Request):
-    if not request.app.state.ros2_camera.status()['gesture_running']:
-        raise HTTPException(status_code=409, detail='Start hand recognition first.')
-    return StreamingResponse(request.app.state.ros2_camera.gesture_stream(),
-                             media_type='multipart/x-mixed-replace; boundary=frame',
-                             headers={'Cache-Control': 'no-store'})

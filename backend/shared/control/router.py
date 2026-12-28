@@ -8,7 +8,7 @@ from starlette.concurrency import run_in_threadpool
 
 from backend.core.dependencies import robot_control, robot_teleoperation
 from backend.core.errors import TeleoperationStateError
-from backend.shared.control.coordination import gesture_running, motion_start_lock
+from backend.shared.control.coordination import motion_start_lock, navigation_running
 from backend.shared.control.schemas import (
     ArmActionRequest,
     ControlRequest,
@@ -101,9 +101,8 @@ def manual_arm(request: Request, payload: ManualArmRequest):
             return robot_control(request).manual_arm("heartbeat")
         with motion_start_lock(request):
             if payload.action in {"apply", "speed"}:
-                if (gesture_running(request)
-                    or robot_teleoperation(request).status().get("running")
-                    or request.app.state.robot_auto_walk.status().get("running")):
+                if (navigation_running(request)
+                    or robot_teleoperation(request).status().get("running")):
                     raise RobotControlBusyError("Stop other motion controllers first.")
             return robot_control(request).manual_arm(payload.action, payload.joints, payload.speed_deg_s)
     except (RobotControlBusyError, RobotControlStateError) as error:
@@ -134,12 +133,10 @@ def gripper_command(request: Request, payload: GripperRequest):
 def execute_arm_action(request: Request, payload: ArmActionRequest) -> _typing38.Dict[str, object]:
     try:
         with motion_start_lock(request):
-            if gesture_running(request):
-                raise RobotControlBusyError('Stop gesture control before sending an arm action.')
+            if navigation_running(request):
+                raise RobotControlBusyError('Stop navigation before sending an arm action.')
             if robot_teleoperation(request).status().get("running"):
                 raise RobotControlBusyError("Stop teleoperation before sending an arm action.")
-            if request.app.state.robot_auto_walk.status().get("running"):
-                raise RobotControlBusyError("Stop autonomous walking before sending an arm action.")
             return robot_control(request).execute_arm_action(payload.action_id)
     except (RobotControlBusyError, RobotControlStateError) as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
@@ -151,11 +148,11 @@ def execute_arm_action(request: Request, payload: ArmActionRequest) -> _typing38
 def control_robot(request: Request, payload: ControlRequest) -> _typing38.Dict[str, object]:
     try:
         with motion_start_lock(request):
-            if gesture_running(request):
+            if navigation_running(request):
                 if payload.action == 'stop':
-                    request.app.state.robot_gesture.stop()
+                    request.app.state.robot_navigation.stop()
                     return dict(robot_control(request).status(), stop_requested=True)
-                raise RobotControlBusyError('Stop gesture control before sending another robot command.')
+                raise RobotControlBusyError('Stop navigation before sending another robot command.')
             return robot_control(request).execute(
                 payload.action,
                 arm=payload.arm,

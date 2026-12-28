@@ -1,4 +1,4 @@
-"""Manage ROS camera/perception processes and bounded latest-frame IPC.
+"""Manage ROS camera processes and bounded latest-frame IPC.
 
 ROS runs in its system Python, separate from the Jetson SDK/CUDA interpreter.
 Only native RGB + aligned depth enter the existing shared vision pipeline.
@@ -42,8 +42,6 @@ TOPICS = {
     'tf': '/tf',
     'tf_static': '/tf_static',
     'points': '/camera/depth/color/points',
-    'gesture': '/hand_gesture/result',
-    'gesture_image': '/hand_gesture/image',
 }
 
 CAMERA_PROFILES = {
@@ -66,9 +64,6 @@ class Ros2CameraService:
         self._fps = 15
         self._profile = 'rgb_depth'
         self.python = os.getenv('R1_ROS_PYTHON', '/usr/bin/python3')
-        reference = Path(os.getenv('R1_ROS_REFERENCE', '/home/daikai/r1-autonav-project/v2'))
-        self.gesture_python = os.getenv('R1_GESTURE_PYTHON', str(reference / '.venv-gesture/bin/python'))
-        self.gesture_model = os.getenv('R1_GESTURE_MODEL', str(reference / 'models/gesture_recognizer.task'))
 
     def _alive(self, name):
         process = self._processes.get(name)
@@ -113,13 +108,10 @@ class Ros2CameraService:
                 'camera_fps': self._fps,
                 'camera_profile': self._profile,
                 'depth_enabled': bool(bridge_fresh and bridge.get('streams', {}).get('aligned_depth', {}).get('publishers', 0)) if self._external else CAMERA_PROFILES[self._profile][1],
-                'gesture_running': self._alive('gesture'),
-                'gesture_configured': Path(self.gesture_python).is_file() and Path(self.gesture_model).is_file(),
                 'domain_id': os.getenv('R1_CAMERA_ROS_DOMAIN_ID', '42'),
                 'topics': dict(TOPICS), 'streams': bridge.get('streams', {}) if bridge_fresh else {},
                 'color_age_seconds': round(age, 3) if running and captured_at > 0 else None,
                 'users': sorted(self._users), 'can_stop': not self._users,
-                'conflicting_controllers': bridge.get('conflicting_controllers', []) if bridge_fresh else [],
                 'error': error or self.configuration_error() or bridge.get('error'),
                 'output': list(self._logs),
             }
@@ -215,33 +207,6 @@ class Ros2CameraService:
                 raise Ros2CameraError(str(exc)) from exc
             return self.status()
 
-    def start_gesture(self):
-        with self._lock:
-            if not self.status()['running']:
-                raise Ros2CameraError('Start the ROS2 camera node first.')
-            if self._alive('gesture'):
-                return self.status()
-            if not Path(self.gesture_python).is_file() or not Path(self.gesture_model).is_file():
-                raise Ros2CameraError('MediaPipe Python/model missing. Set R1_GESTURE_PYTHON and R1_GESTURE_MODEL (see backend/ROS2.md).')
-            for filename in ('gesture.json', 'gesture.jpg'):
-                try:
-                    (Path(self._directory.name) / filename).unlink()
-                except FileNotFoundError:
-                    pass
-            try:
-                self._launch('gesture', [self.gesture_python, '-m', 'backend.shared.camera.ros2_worker',
-                                         'gesture', self.gesture_model, self._directory.name], ros_environment())
-            except Exception as exc:
-                raise Ros2CameraError(str(exc)) from exc
-            return self.status()
-
-    def stop_gesture(self):
-        with self._lock:
-            if 'gesture_motion' in self._users:
-                raise Ros2CameraError('Stop gesture control before stopping recognition.')
-            self._terminate('gesture')
-            return self.status()
-
     def acquire(self, name):
         with self._lock:
             if not self._alive('bridge') or not (self._external or self._alive('camera')):
@@ -252,34 +217,11 @@ class Ros2CameraService:
         with self._lock:
             self._users.discard(name)
 
-    def gesture(self):
-        with self._lock:
-            if not self._alive('bridge') or not self._alive('gesture'):
-                return {}
-            return self._read_json('gesture.json')
-
     def frame_path(self):
         with self._lock:
             if not self._alive('bridge') or self._directory is None:
                 raise Ros2CameraError('ROS2 camera bridge is not running.')
             return Path(self._directory.name) / 'frame.npz'
-
-    def gesture_stream(self):
-        last_modified = None
-        while True:
-            with self._lock:
-                if not self._alive('gesture') or self._directory is None:
-                    return
-                path = Path(self._directory.name) / 'gesture.jpg'
-            try:
-                modified = path.stat().st_mtime_ns
-                if modified != last_modified:
-                    jpeg = path.read_bytes()
-                    last_modified = modified
-                    yield b'--frame\r\nContent-Type: image/jpeg\r\n\r\n' + jpeg + b'\r\n'
-            except FileNotFoundError:
-                pass
-            time.sleep(0.05)
 
     def _terminate(self, name):
         process = self._processes.pop(name, None)
@@ -296,7 +238,7 @@ class Ros2CameraService:
                 process.wait(timeout=2)
 
     def _stop_processes(self):
-        for name in ('gesture', 'bridge', 'camera'):
+        for name in ('bridge', 'camera'):
             self._terminate(name)
 
     def stop(self):

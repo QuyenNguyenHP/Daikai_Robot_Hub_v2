@@ -120,7 +120,7 @@ footer { padding: 24px; text-align: center; color: #61728a; font-size: 11px; bor
   .camera-stage-details { grid-template-columns: 1fr; }
   .side-stack { grid-template-columns: 1fr 1fr; }
   .services-list { grid-template-columns: 1fr; }
-  .stereo-monitor-grid, .stereo-details-grid, .distance-camera-grid { grid-template-columns: 1fr; }
+  .stereo-monitor-grid, .stereo-details-grid { grid-template-columns: 1fr; }
   .stereo-page-heading { align-items: flex-start; flex-direction: column; }
   .stereo-class-editor { grid-template-columns: 1fr; align-items: stretch; }
   .teleoperation-controls { grid-template-columns: 1fr; align-items: stretch; }
@@ -170,7 +170,6 @@ footer { padding: 24px; text-align: center; color: #61728a; font-size: 11px; bor
   .model-loading-spinner { animation-duration: 1.8s; }
 }
 
-.object-distance-page { display: grid; gap: 20px; }
 .model-loading-overlay { position: fixed; inset: 76px 0 0; z-index: 40; display: grid; place-items: center; padding: 20px; background: rgba(3, 9, 16, .72); backdrop-filter: blur(5px); }
 .model-loading-content { min-width: min(340px, 90vw); display: grid; justify-items: center; gap: 9px; padding: 28px; border-radius: 18px; color: #e7edf7; background: linear-gradient(145deg, rgba(18, 34, 53, .98), rgba(9, 20, 34, .98)); border: 1px solid var(--panel-border); box-shadow: 0 25px 70px rgba(0, 0, 0, .45); }
 .model-loading-content strong { margin-top: 7px; font: 600 16px Inter, sans-serif; }
@@ -209,18 +208,13 @@ footer { padding: 24px; text-align: center; color: #61728a; font-size: 11px; bor
 .stereo-detection-row strong { color: #dce6f2; font-size: 12px; }
 .stereo-detection-row small { margin-top: 2px; color: var(--muted); font-size: 9px; }
 .stereo-detection-row b { color: #7cebd1; font: 600 12px Inter, sans-serif; }
-.stereo-safety-note { margin: 0; color: #9baabc; font-size: 10px; line-height: 1.5; text-align: center; }
 @media (max-width: 900px) {
  .stereo-monitor-grid, .stereo-details-grid, .stereo-class-editor { grid-template-columns: 1fr; }
- .auto-walk-settings { grid-template-columns: repeat(2, minmax(0, 1fr)); }
  .stereo-page-heading { align-items: flex-start; flex-direction: column; }
 }
 @media (max-width: 600px) {
  .stereo-class-controls { grid-template-columns: 1fr; }
  .stereo-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
- .auto-walk-settings { grid-template-columns: 1fr; }
- .auto-walk-heading, .auto-walk-status { align-items: stretch; flex-direction: column; }
- .auto-walk-actions .button { width: 100%; }
 }
 
 .workspace-grid > .imu-panel { grid-column: 1 / -1; }

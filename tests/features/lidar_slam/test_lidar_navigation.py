@@ -11,9 +11,11 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from backend.features.lidar_slam import lidar_gate, map_files
+from backend.features.lidar_slam.drawn_path import PathError
 from backend.features.lidar_slam.navigation import (
     ZERO,
     NavigationError,
+    ObstacleTurn,
     RobotNavigationService,
     command_from,
 )
@@ -94,6 +96,32 @@ class ServiceGateTests(unittest.TestCase):
         service = self.service_with_scan([(0.6, y / 100) for y in range(-5, 6)])
         self.assertEqual(service.autonomous_gate((0.3, 0.0, 0.4)), (0.0, 0.0, 0.4))
         self.assertEqual(service.status()['gate']['last']['blocked'], ['front'])
+
+    def navigating(self, **frame):
+        service = self.service_with_scan([(3.0, 0.0)])
+        service._mode = 'navigation'
+        payload = {'captured_at': time.monotonic(), 'calibrated': True, 'pose_ok': True, 'blind': False, 'points': []}
+        payload.update(frame)
+        (Path(service._directory.name) / 'depth.json').write_text(json.dumps(payload))
+        return service
+
+    def test_low_obstacle_seen_only_by_the_d415_blocks_forward(self):
+        service = self.navigating(points=[[0.6, 0.0], [0.6, 0.05]])
+        self.assertEqual(service.autonomous_gate((0.3, 0.0, 0.4)), (0.0, 0.0, 0.4))
+        self.assertEqual(service.last_gate()['blocked'], ['front (D415)'])
+        self.assertTrue(service.front_blocked())
+        clear = self.navigating(points=[[2.0, 0.0], [2.0, 0.05]])
+        self.assertEqual(clear.autonomous_gate((0.3, 0.0, 0.4)), (0.3, 0.0, 0.4))
+        self.assertFalse(clear.front_blocked())
+
+    def test_unusable_depth_stops_navigation(self):
+        for frame in ({'captured_at': time.monotonic() - 2}, {'captured_at': 0}, {'calibrated': False},
+                      {'pose_ok': False}, {'points': None}, {'error': 'x'}):
+            with self.subTest(frame=frame):
+                self.assertEqual(self.navigating(**frame).autonomous_gate((0.3, 0.0, 0.4)), ZERO)
+
+    def test_covered_camera_allows_turning_only(self):
+        self.assertEqual(self.navigating(blind=True).autonomous_gate((0.3, 0.0, 0.4)), (0.0, 0.0, 0.4))
 
     def test_disabled_gate_passes_through_when_armed(self):
         service = self.service_with_scan([], age=5.0)
@@ -337,6 +365,19 @@ class NavigationTests(unittest.TestCase):
                   for name in ('xy_goal_tolerance', 'goal_dist_tol')]
         self.assertEqual(values[0], values[1])
 
+    def test_costmaps_keep_depth_apart_from_the_lidar(self):
+        # In one layer the head-height lidar would clear low obstacles.
+        import yaml
+        path = Path(__file__).resolve().parents[3] / 'backend/features/lidar_slam/launch/config/nav2.yaml'
+        config = yaml.safe_load(path.read_text())
+        for name in ('local_costmap', 'global_costmap'):
+            layers = config[name][name]['ros__parameters']
+            self.assertIn('depth_layer', layers['plugins'])
+            self.assertEqual(layers['obstacle_layer']['observation_sources'], 'scan')
+            self.assertEqual(layers['depth_layer']['depth']['topic'], '/depth_scan')
+            self.assertGreater(layers['inflation_layer']['inflation_radius'],
+                               SETTINGS['footprint_half_width_m'] + SETTINGS['margin_m'])
+
     def test_cmd_vel_is_clamped_and_stale_is_zero(self):
         fresh = {'cmd_vel': {'vx': 0.9, 'vy': 0.4, 'wz': -2.0, 'age_s': 0.1}}
         self.assertEqual(command_from(fresh)[0], (0.5, 0.0, -1.0))
@@ -355,7 +396,7 @@ class NavigationTests(unittest.TestCase):
     def lidar(self, **status):
         lidar = Mock()
         base = {'mode': 'navigation', 'running': True, 'gate': {'fresh': True, 'enabled': True},
-                'pose': {'age_s': 0.1}}
+                'depth': {'ready': True, 'reason': None}, 'pose': {'age_s': 0.1}}
         base.update(status)
         lidar.status.return_value = base
         lidar.navigation_active.return_value = True
@@ -364,7 +405,8 @@ class NavigationTests(unittest.TestCase):
     def test_start_requires_navigation_fresh_scan_gate_and_pose(self):
         controller = Mock(network_interface='test')
         for status in ({'mode': 'mapping'}, {'gate': {'fresh': False, 'enabled': True}},
-                       {'gate': {'fresh': True, 'enabled': False}}, {'pose': None}):
+                       {'gate': {'fresh': True, 'enabled': False}}, {'pose': None},
+                       {'depth': {'ready': False, 'reason': 'D415 floor is not calibrated'}}):
             with self.subTest(status=status):
                 service = RobotNavigationService(self.lidar(**status), controller)
                 with self.assertRaises(NavigationError):
@@ -472,6 +514,63 @@ class NavigationTests(unittest.TestCase):
         with self.assertRaises(NavigationError):
             service.heartbeat(token)
         lidar.localize_after_stop.assert_not_called()
+
+    def session_outputs(self, command, blocked, **nav):
+        lidar = self.lidar()
+        lidar.navigation.return_value = {'state': 'ACTIVE', 'cmd_vel': dict(command, vy=0, age_s=0.05), **nav}
+        lidar.front_blocked.return_value = blocked
+        controller = Mock(network_interface='test')
+        outputs = []
+        controller.stream_velocity.side_effect = lambda target, **_: outputs.append(target(0.05))
+        service = RobotNavigationService(lidar, controller)
+        service.start(1.0, 0.0, 0.0, max_turn=0.9)
+        service._thread.join(2)
+        return outputs
+
+    def test_bending_plan_turns_in_place_at_an_obstacle(self):
+        self.assertEqual(self.session_outputs({'vx': 0.4, 'wz': 0.3}, True), [(0.0, 0.0, -0.9)])
+        self.assertEqual(self.session_outputs({'vx': 0.4, 'wz': 0.3}, False), [(0.4, 0.0, 0.3)])
+        # Straight on: wait, the robot must not start to spin.
+        self.assertEqual(self.session_outputs({'vx': 0.4, 'wz': 0.02}, True), [ZERO])
+
+    def test_robot_waits_without_spinning_when_there_is_no_way_around(self):
+        self.assertEqual(self.session_outputs({'vx': 0.4, 'wz': 0.3}, True, detour='blocked'), [ZERO])
+        self.assertEqual(self.session_outputs({'vx': 0.0, 'wz': 0.9}, False, detour='blocked'), [ZERO])
+        # The planner may still find a way: keep approaching while the front is clear.
+        self.assertEqual(self.session_outputs({'vx': 0.4, 'wz': 0.0}, False, detour='blocked'), [(0.4, 0.0, 0.0)])
+
+    def test_turning_away_ends_after_about_one_turn(self):
+        turn = ObstacleTurn(0.9)
+        outputs = [turn.apply((0.4, 0.0, 0.3), True, False, 0.1)[0] for _ in range(100)]
+        self.assertEqual(outputs[0], (0.0, 0.0, -0.9))
+        self.assertEqual(outputs[-1], ZERO)
+        self.assertAlmostEqual(sum(v != ZERO for v in outputs) * 0.09, 2.2 * 3.1416, delta=0.2)
+        self.assertEqual(turn.apply((0.4, 0.0, 0.3), False, False, 0.1)[0], (0.4, 0.0, 0.3))
+        self.assertEqual(turn.apply((0.4, 0.0, 0.3), True, False, 0.1)[0], (0.0, 0.0, -0.9))
+
+    def test_camera_is_reserved_for_the_session_only(self):
+        for failure in (None, Ros2LidarError('No answer'), PathError('wall')):
+            lidar, camera = self.lidar(), Mock()
+            lidar.navigation.return_value = {'state': 'SUCCEEDED'}
+            lidar.send_goal.side_effect = failure
+            controller = Mock(network_interface='test')
+            controller.stream_velocity.side_effect = lambda target, **_: target(0.05)
+            service = RobotNavigationService(lidar, controller, camera=camera)
+            if failure:
+                with self.assertRaises(Exception):
+                    service.start(1.0, 0.0, 0.0)
+            else:
+                service.start(1.0, 0.0, 0.0)
+                service._thread.join(2)
+            camera.acquire.assert_called_once_with('navigation')
+            camera.release.assert_called_once_with('navigation')
+
+    def test_no_camera_means_no_goal(self):
+        lidar, camera = self.lidar(), Mock()
+        camera.acquire.side_effect = RuntimeError('Start the ROS2 camera node')
+        with self.assertRaises(NavigationError):
+            RobotNavigationService(lidar, Mock(network_interface='test'), camera=camera).start(1.0, 0.0, 0.0)
+        lidar.send_goal.assert_not_called()
 
     def test_failed_goal_send_cancels_and_does_not_stream(self):
         lidar = self.lidar()

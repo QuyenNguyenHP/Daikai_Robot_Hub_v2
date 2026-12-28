@@ -6,7 +6,7 @@ detection and face recognition, and three navigation modes.
 
 Console Vision and depth-based navigation default to the shared Intel
 RealSense D415 ROS2 stream. The camera selector also supports the robot's
-RTP stereo cameras. Hand Control uses RealSense RGB from ROS2.
+RTP stereo cameras.
 
 For a fresh installation, follow the [Simple Setup Guide](SETUP.md).
 
@@ -14,50 +14,36 @@ For a fresh installation, follow the [Simple Setup Guide](SETUP.md).
 
 Open **System Services → RealSense · ROS2**, choose a profile, and select
 **Start ROS2 camera**. Wait for **RGB live** before starting a camera view or
-navigation mode. Stop active consumers and the camera before changing profiles.
+navigation. Stop active consumers and the camera before changing profiles.
 
 | Camera profile                               | Streams               | Use                                             |
 | -------------------------------------------- | --------------------- | ----------------------------------------------- |
-| **RGB + Depth · 15 FPS**              | RGB and aligned depth | Console Vision and all three navigation modes   |
+| **RGB + Depth · 15 FPS**              | RGB and aligned depth | Console Vision and Robot Navigation             |
 | **RGB + Depth · 30 FPS (USB 3)**      | RGB and aligned depth | Same coverage at a higher requested sensor rate |
-| **Hand Control · RGB only · 30 FPS** | RGB                   | Console Vision and Hand Control                 |
+| **RGB only · 30 FPS**                 | RGB                   | Console Vision and Teleoperation                |
 
 The FPS in the profile is the requested sensor rate. The rate of fresh
 RGB/depth pairs delivered to the Hub can be lower.
 
-**Robot Navigation** offers one active movement mode at a time.
+**Robot Navigation** drives to a goal, or along a drawn path, on a saved lidar
+map with Nav2 (the ROS2 successor of move_base).
 
-- **Obstacle avoidance** checks depth in the travel corridor and turns right
-  when the corridor is blocked. **Forward command time** counts seconds spent
-  commanding forward motion, excluding turns and waits. It does not measure
-  footsteps or distance traveled.
-- **Marker following** tracks ArUco `DICT_4X4_50`, ID `0`, and holds the
-  selected follow distance. The camera measures distance from depth, so any
-  printed side length works if the marker is large enough to detect. The robot
-  stops when the marker is lost.
-- **Hand Control** starts recognition and movement with **Hand Control Enable**
-  when the ROS2 RGB stream is live and the robot is in FSM `811`. The first
-  valid detection sets the direction immediately.
+1. Start the lidar and the D415 (**RGB + Depth**), choose a map and press **Load map**.
+2. The first time, press **Calibrate floor** with the robot standing still in
+   front of about 2 m of clear floor.
+3. Press **Pick goal** and **Go to goal**, or **Draw path** and **Follow path**.
 
-| Hand gesture                    | Action     |
-| ------------------------------- | ---------- |
-| Open palm                       | Forward    |
-| Index finger down or thumb down | Backward   |
-| Index finger up                 | Turn right |
-| Closed fist or thumb up         | Stop       |
-
-The default linear speed for Hand Control is `0.4 m/s`.
-Lowering the hand keeps the last direction active while fresh frames report no
-hand. Stale, uncertain or conflicting recognition clears the direction and
-requests a stop. **Stop gesture control** ends the session. Hand Control does
-not perform obstacle avoidance.
+The lidar sees obstacles at head height and the D415 sees lower ones ahead of
+the robot. Nav2 plans around both. A drawn path is left around an obstacle and
+joined again behind it. If there is no way around, the robot stops and waits.
+Leaving or hiding the page stops the robot.
 
 The **Lidar & SLAM** page uses an RPLIDAR A2M12 on ROS2 Foxy: a lidar safety
 gate for autonomous movement, SLAM (slam_toolbox with laser odometry from
-rf2o) and goal navigation (Nav2). See [LIDAR_ROS2.md](backend/LIDAR_ROS2.md).
+rf2o) and the map editor. See [LIDAR_ROS2.md](backend/LIDAR_ROS2.md).
 
-See the [ROS2 setup and topic reference](backend/ROS2.md) for camera and
-MediaPipe configuration, including Foxy on Jetson Orin Nano with JetPack 5 and
+See the [ROS2 setup and topic reference](backend/ROS2.md) for camera
+configuration, including Foxy on Jetson Orin Nano with JetPack 5 and
 Jazzy on the PC. The [Technology Stack](TECHNOLOGY_STACK.md) describes the
 camera, inference, and control processes.
 
@@ -328,14 +314,15 @@ status, feedback, layout, and responsive rules form the reusable core.
 ## Architecture
 
 ```text
-RealSense D415 -> ROS2 driver -> camera bridge -> FastAPI -> Console and depth navigation
-                              -> MediaPipe worker -> gesture results -> shared motion controller
+RealSense D415 -> ROS2 driver -> camera bridge -> FastAPI -> Console
+                              -> D415 obstacle worker --+
+RPLIDAR A2M12 -> ROS2 driver -> SLAM / Nav2 costmaps <--+ -> FastAPI gate -> shared motion controller
 R1 stereo cameras -> RTP/H.264 -> GStreamer/OpenCV -> FastAPI
 React frontend <-> FastAPI <-> Unitree SDK2/DDS -> robot telemetry, movement and audio
 ```
 
 The browser uses HTTP and WebSockets. The backend owns the robot interfaces,
-and separate subprocesses run the ROS2 camera and gesture pipeline.
+and separate subprocesses run the ROS2 camera, lidar and navigation pipeline.
 
 ## Requirements
 
@@ -686,8 +673,8 @@ The backend provides these endpoints:
 | `POST /api/robot/ros2/stop`           | Stop the ROS2 camera service                              |
 | `GET /api/robot/stereo/status`        | View the selected camera and vision processing status     |
 | `GET /api/robot/stereo/stream/{view}` | View live MJPEG for the selected vision or depth view     |
-| `GET /api/robot/auto-walk/status`     | View obstacle avoidance or marker following status        |
-| `POST /api/robot/hand-control/enable` | Enable recognition and gesture-controlled motion          |
+| `GET /api/robot/lidar/status`         | View lidar, map, D415 obstacle and navigation status      |
+| `POST /api/robot/navigation/stop`     | Stop navigation                                           |
 | `GET /api/robot/battery`              | View the latest battery telemetry                         |
 | `GET /api/robot/control/status`       | View locomotion control status                            |
 | `GET /api/robot/mode`                 | Query the current robot FSM mode                          |

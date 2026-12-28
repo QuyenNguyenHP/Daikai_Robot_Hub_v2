@@ -5,6 +5,9 @@ the same local ROS domain as the RealSense camera; the Unitree backend process
 never imports rclpy. Data comes back through the latest-sample files written
 by backend/features/lidar_slam/worker.py.
 
+While navigating on a map a fourth process turns D415 depth into obstacles
+(backend/features/robot_navigation/depth_worker.py) for the costmaps and the gate.
+
 The lidar gate (backend/features/lidar_slam/lidar_gate.py) limits autonomous velocity commands
 only. It is armed while the user keeps the lidar started: a stale scan, a
 crashed driver or a missing worker then stops autonomous motion instead of
@@ -26,6 +29,7 @@ from pathlib import Path
 
 from backend.core.paths import PROJECT_ROOT as REPOSITORY
 from backend.features.lidar_slam import drawn_path, keepout, lidar_gate, map_files
+from backend.features.robot_navigation.depth_monitor import DepthMonitor
 from backend.infrastructure.ros2.runtime import ros_environment, ros_prefix
 
 LAUNCH_DIRECTORY = Path(__file__).resolve().parent / 'launch'
@@ -108,6 +112,8 @@ class Ros2LidarService:
             'z': env_float('R1_LIDAR_Z', 1.30), 'yaw': env_float('R1_LIDAR_YAW', LIDAR_YAW_DEFAULT),
             'roll': env_float('R1_LIDAR_ROLL', 0.0),
         }
+        self.depth = DepthMonitor(self._read_json, self._path, lambda name: self._alive(name),
+                                  lambda kind, **values: self._request(kind, target='depth', **values))
         self.maps_directory = Path(maps_directory or os.getenv('R1_MAPS_DIR', str(REPOSITORY / 'data/maps')))
 
     # --- configuration --------------------------------------------------------
@@ -181,9 +187,10 @@ class Ros2LidarService:
             return {}
         try:
             # Jetson can give consecutive writes the same timestamp. Always
-            # read the small pose used by the keep-out check. The worker
+            # read the small pose used by the keep-out check and the depth
+            # obstacles used by the gate. The worker
             # atomically replaces larger snapshots, changing their inode.
-            if name == 'pose.json':
+            if name in ('pose.json', 'depth.json'):
                 return json.loads(path.read_text())
             stat = path.stat()
             version = (stat.st_ino, stat.st_mtime_ns, stat.st_size)
@@ -196,15 +203,17 @@ class Ros2LidarService:
         self._cache[name] = (version, value)
         return value
 
-    def _request(self, kind, timeout=5.0, **values):
-        if self._directory is None or not self._alive('worker'):
-            raise Ros2LidarError('Start the lidar first.')
+    def _request(self, kind, timeout=5.0, target='worker', **values):
+        if self._directory is None or not self._alive(target):
+            raise Ros2LidarError('Start the lidar first.' if target == 'worker'
+                                 else 'Load a map first: the D415 obstacle worker is not running.')
+        prefix = '' if target == 'worker' else target + '_'
         request_id = uuid.uuid4().hex
-        requests = self._path('requests')
+        requests = self._path(prefix + 'requests')
         tmp = requests / ('.%s.tmp' % request_id)
         tmp.write_text(json.dumps(dict(values, id=request_id, type=kind)))
         os.replace(tmp, requests / ('%d-%s.json' % (time.time_ns(), request_id)))
-        ack = self._path('acks') / ('%s.json' % request_id)
+        ack = self._path(prefix + 'acks') / ('%s.json' % request_id)
         deadline = time.monotonic() + timeout
         while time.monotonic() < deadline:
             try:
@@ -244,8 +253,9 @@ class Ros2LidarService:
     def autonomous_gate(self, desired):
         """Velocity filter for RobotControlService.stream_velocity (autonomous modes only).
 
-        Two independent checks: the lidar corridors (when the gate is enabled)
-        and, on a navigation map with keep-out zones, the zones.
+        Independent checks: the lidar corridors and, on a navigation map, the
+        same corridors for D415 obstacles (when the gate is enabled), and the
+        keep-out zones of the map.
         """
         with self._gate_lock:
             if not self._armed:
@@ -262,6 +272,9 @@ class Ros2LidarService:
                 result, reasons = (0.0, 0.0, 0.0), ['lidar data stale']
             else:
                 result, reasons = lidar_gate.apply(desired, state['directions'])
+                if self._mode == 'navigation':
+                    result, more = self._depth_gate(result, settings)
+                    reasons = reasons + more
         if zones and (result[0] or result[1]):
             pose = self.map_pose(ZONE_POSE_MAX_AGE_S)
             if pose is None:
@@ -273,6 +286,22 @@ class Ros2LidarService:
             self._last_gate = {'at': time.monotonic(), 'requested': list(desired),
                                'allowed': list(result), 'blocked': reasons}
         return result
+
+    def _depth_gate(self, desired, settings):
+        depth = self.depth.state(settings)
+        if not depth['ready']:
+            return (0.0, 0.0, 0.0), [depth['reason']]
+        if depth['blind'] and (desired[0] or desired[1]):
+            return (0.0, 0.0, desired[2]), ['D415 sees nothing (covered or too close)']
+        result, reasons = lidar_gate.apply(desired, depth['directions'])
+        return result, ['%s (D415)' % reason for reason in reasons]
+
+    def front_blocked(self):
+        """True while the lidar or the D415 sees an obstacle in the front corridor."""
+        with self._gate_lock:
+            settings = dict(self._gate_settings)
+        states = (self.gate_state()['directions'], self.depth.state(settings)['directions'])
+        return any(directions is not None and directions['front']['blocked'] for directions in states)
 
     def last_gate(self):
         with self._gate_lock:
@@ -346,6 +375,7 @@ class Ros2LidarService:
                 if not map_yaml.is_file():
                     raise Ros2LidarError('Map not found: %s' % map_name)
             self._terminate('slam')
+            self._terminate('depth')
             self._node_crash = None
             self._mode_serial += 1
             self._localization = None
@@ -368,6 +398,9 @@ class Ros2LidarService:
                 nav_yaml = self._write_nav_map(map_yaml, zones)
                 with self._gate_lock:
                     self._zones = zones
+                self.depth.prepare()
+                self._launch('depth', [self.python, '-m', 'backend.features.robot_navigation.depth_worker',
+                                       self._directory.name, '--box', *[repr(v) for v in self.self_filter_box()]])
                 self._launch('slam', self._ros2_launch(
                     'navigation.launch.py', map=str(map_yaml), nav_map=str(nav_yaml),
                     initial_x=repr(float(x)), initial_y=repr(float(y)), initial_yaw=repr(float(yaw))))
@@ -460,7 +493,7 @@ class Ros2LidarService:
             return self.status()
 
     def _stop_processes(self):
-        for name in ('slam', 'worker', 'driver'):
+        for name in ('slam', 'depth', 'worker', 'driver'):
             self._terminate(name)
 
     def shutdown(self):
@@ -734,7 +767,7 @@ class Ros2LidarService:
     def navigation_active(self):
         """Lock-free check for the 20 Hz navigation loop."""
         return (self._mode == 'navigation' and self._alive('driver') and self._alive('worker')
-                and self._alive('slam') and self._node_crash is None)
+                and self._alive('slam') and self._alive('depth') and self._node_crash is None)
 
     def navigation(self):
         nav = self._read_json('nav.json')
@@ -747,16 +780,16 @@ class Ros2LidarService:
     def status(self, include_points=False):
         with self._lock:
             now = time.monotonic()
-            processes = {name: self._alive(name) for name in ('driver', 'worker', 'slam')}
+            processes = {name: self._alive(name) for name in ('driver', 'worker', 'slam', 'depth')}
             error = self._error
             for name, process in self._processes.items():
                 if process.poll() is not None:
-                    error = '%s exited (%s). Check the lidar log below.' % (name, process.returncode)
+                    error = '%s exited (%s). Check the log on the Lidar & SLAM page.' % (name, process.returncode)
             crash = dict(self._node_crash) if self._node_crash else None
             if crash and not error:
                 error = ('ROS node %s crashed (exit code %d); the robot pose is no longer updated. '
-                         'Press %s again.' % (crash['node'], crash['exit_code'],
-                                              'Navigate on map' if self._mode == 'navigation' else 'Start mapping'))
+                         'Press %s.' % (crash['node'], crash['exit_code'],
+                                              'Reload map' if self._mode == 'navigation' else 'Start mapping again'))
             mode, map_name = self._mode, self._map_name
             logs = list(self._logs)
             localization = dict(self._localization) if self._localization else None
@@ -782,6 +815,7 @@ class Ros2LidarService:
                 'self_points': scan.get('self_points'), 'self_filter_box': list(self.self_filter_box()),
                 'binned_points': len(scan.get('points') or [])},
             'gate': dict(self.gate_state(), settings=settings, last=last_gate),
+            'depth': self.depth.status(settings, include_points),
             'pose': pose or None,
             'map': self._read_json('map.json') or None,
             'navigation': self.navigation(),

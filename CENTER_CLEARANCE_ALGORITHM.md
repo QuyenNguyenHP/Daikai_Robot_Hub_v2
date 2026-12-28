@@ -1,12 +1,12 @@
 # Center Clearance Calculation
 
-This document describes the current center-clearance algorithm used by the R1 Distance Monitor and Autonomous Walk features.
+This document describes the current center-clearance algorithm used by the robot stereo view.
 
 ## Purpose
 
 Center clearance is an estimate of the nearest **reliable local surface** inside a selected image region. It is not the raw minimum depth pixel. A raw minimum would react strongly to a single bad stereo match, so the implementation requires a nearby group of valid depth pixels before reporting a close obstacle.
 
-The result is exposed as `obstacle_distance_m` and is used by Autonomous Walk to decide whether to move forward or turn right.
+The result is exposed as `obstacle_distance_m` and is only displayed. Robot Navigation does not use it: it reads the D415 depth, see [LIDAR_ROS2.md](backend/LIDAR_ROS2.md#d415-obstacles).
 
 ## Processing pipeline
 
@@ -128,7 +128,7 @@ y = 180 through 439
 
 inside the `544 × 448` frame. The backend validates that the complete rectangle remains inside the image.
 
-The yellow rectangle shown by Distance Monitor is generated from this same region. Pixels outside it do not affect Autonomous Walk clearance decisions.
+The yellow rectangle shown by Distance Monitor is generated from this same region. Pixels outside it do not affect the clearance.
 
 ## 6. Valid depth samples
 
@@ -209,39 +209,7 @@ The displayed depth image uses OpenCV's Turbo color map applied to normalized di
 
 The color of one pixel should not be interpreted as the clearance result. Clearance is calculated from filtered metric 3D points and the reliable-cell procedure described above.
 
-## 9. Autonomous Walk decision
-
-Autonomous Walk uses the latest spatially filtered `obstacle_distance_m`
-while walking. It no longer collects eight frames or pauses between steps.
-A single control session refreshes velocity with a 50 ms wait between synchronous RPC calls, with each
-command expiring after 1 second unless refreshed. The controller ramps up
-speed and applies reductions or zero targets immediately.
-
-```text
-Depth missing, invalid, disconnected, mismatched or older than 0.5 seconds
-    → command zero; wait for fresh reliable depth
-
-Clearance below configured threshold
-    → stop forward motion and turn right while continuing depth checks
-
-Clearance clear (threshold + 0.1 m when leaving a turn)
-    → walk forward continuously
-```
-
-A sequence watchdog also rejects frozen frames even if their reported age is
-incorrectly zero. Camera errors end the session. Cancellation and all control
-exit paths send a final zero-velocity command and release the control lock.
-
-`Forward travel time` limits accumulated commanded forward time in seconds;
-`Maximum turning time` limits accumulated commanded turning time in seconds.
-The API retains the names `forward_steps` and `max_right_turns` for compatibility,
-but these now represent time budgets, not stop/start movement counts. Time
-waiting for usable depth is excluded. These budgets are not odometry.
-
-Follow-marker mode uses the same continuous stream, stopping on marker loss
-and resuming from fresh observations without a stop after each update.
-
-## 10. Tuning guidance
+## 9. Tuning guidance
 
 ### Detect smaller obstacles
 
@@ -297,6 +265,5 @@ Use the robot only in a controlled, flat area and keep the hardware emergency st
 
 - `backend/shared/vision/stereo_detection.py` and `backend/shared/vision/depth.py` — filtering, region selection, reliable-cell calculation, status and visualization
 - `backend/r1_yolo_world_stereo/r1_stereo_common.py` — RTP capture, rectification, StereoSGBM and 3D reprojection
-- `backend/features/robot_navigation/auto_walk.py` — movement decision logic
 - `tools/diagnostics/print_center_clearance.py` — standalone terminal clearance monitor
 

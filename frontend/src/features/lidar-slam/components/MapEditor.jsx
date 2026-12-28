@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { getLidarMapDetail, saveLidarMapAs, setLidarMapZones, deleteLidarMap } from '../api.js'
+import { getLidarMapDetail, saveLidarMapAs, setLidarMapZones, deleteLidarMap } from '../../../shared/api/lidar.js'
 
 // Saved-map values (nav2_map_server trinary): wall, unknown, free.
 const VALUES = { wall: 0, unknown: 205, free: 254 }
@@ -244,7 +244,7 @@ export function MapEditor({ maps, activeMap, initialMap, disabled }) {
 
   const saveAs = () => act('save-as', async () => {
     await saveLidarMapAs(name, newName, encode(pixels.current), zones)
-    setMessage(`Saved the cleaned map as ${newName} (with ${zones.length} zone(s)). Select it and press Navigate on map to use it.`)
+    setMessage(`Saved the cleaned map as ${newName} (with ${zones.length} zone(s)). Load it on the Robot Navigation page to use it.`)
     setPixelsDirty(false)
     setZonesDirty(false)
     setName(newName)
@@ -289,7 +289,7 @@ export function MapEditor({ maps, activeMap, initialMap, disabled }) {
             ))}
             <button className="button secondary" disabled={locked || !historySize} onClick={undo}>Undo</button>
           </div>
-          <div className="ros2-gesture-settings">
+          <div className="ros2-settings">
             <label>Brush (cells)<input type="number" min="1" max="20" value={brush} onChange={(e) => setBrush(Math.max(1, Math.min(20, Number(e.target.value) || 1)))} /></label>
             <label>Zoom (px per cell)<input type="number" min="0.25" max="8" step="0.25" value={zoom} onChange={(e) => setZoom(Math.max(0.25, Math.min(8, Number(e.target.value) || 1)))} /></label>
           </div>
@@ -299,8 +299,8 @@ export function MapEditor({ maps, activeMap, initialMap, disabled }) {
           </div>
           <p className="mode-detail">
             White: free · grey: unknown · black: wall · orange: keep-out zone. Erase removes ghost rays and people; Wall closes gaps and doorways.
-            Drag a rectangle for a keep-out zone. While you navigate on this map, Nav2 plans around the zones and the Hub stops Navigation,
-            Auto Walk and Hand Control from moving into them (turning and leaving stay allowed). Zones need a correct pose: localize first.
+            Drag a rectangle for a keep-out zone. While you navigate on this map, Nav2 plans around the zones and the Hub stops Navigation
+            from moving into them (turning and leaving stay allowed). Zones need a correct pose: localize first.
           </p>
           <div className="lidar-row">
             <button className="button primary" disabled={locked || !zonesDirty} onClick={saveZones}>Save zones on {name}</button>

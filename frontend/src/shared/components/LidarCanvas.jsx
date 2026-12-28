@@ -94,6 +94,14 @@ export function LidarCanvas({ status, mapImage, tool, pendingGoal, drawnPath, on
         ctx.fillRect(cx - 1.5, cy - 1.5, 3, 3)
       })
     }
+    // D415 obstacles, remembered after they leave the picture.
+    if (robot && Array.isArray(status?.depth?.points)) {
+      ctx.fillStyle = '#ffd54f'
+      status.depth.points.forEach((point) => {
+        const [cx, cy] = toCanvas(haveMap ? transformPoint(robot, point) : point)
+        ctx.fillRect(cx - 2, cy - 2, 4, 4)
+      })
+    }
     // Planned path.
     const plan = status?.navigation?.plan
     if (haveMap && plan?.length > 1) {

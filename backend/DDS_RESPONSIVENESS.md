@@ -48,27 +48,30 @@ Keep subscriptions bounded in number and close them on shutdown. Restarting the 
 
 ## Regression checks
 
-The ROS2 RealSense path (`shared/camera/ros2_camera.py`, `shared/camera/ros2_worker.py`) runs ROS/MediaPipe
+The ROS2 RealSense path (`shared/camera/ros2_camera.py`, `shared/camera/ros2_worker.py`) runs ROS
 in separate subprocesses and defaults to ROS domain 42. It must not initialize
 ROS in the shared Unitree process. ROS sensor readers use BestEffort/KeepLast(1),
 and conversion polls the newest image at 20 Hz for 15 FPS camera profiles or
-30 Hz for 30 FPS profiles. Gesture commands reuse
-`RobotControlService.stream_velocity`; gesture perception/graph/status reads
-never hold a robot movement lock. Camera/result source timestamps must survive
+30 Hz for 30 FPS profiles. Perception/graph/status reads never
+hold a robot movement lock. Camera source timestamps must survive
 the local IPC boundary. Read-only status endpoints must not start nodes.
 
-Additional hardware-free tests are `test_ros2_camera.py`, `test_robot_gesture.py`
+Additional hardware-free tests are `test_ros2_camera.py`, `test_stream_velocity.py`
 and `test_ros2_api.py`. See [ROS2.md](ROS2.md) for the native ROS synthetic-camera
 check. Synthetic transport/model success does not establish USB performance or
 sustained Unitree responsiveness on Jetson; repeat the hardware read-only checks
-below with the camera and recognition active before physical use.
+below with the camera and navigation active before physical use.
 
 The ROS2 lidar path (`features/lidar_slam/service.py`, `features/lidar_slam/worker.py`) runs sllidar, rf2o,
 slam_toolbox and Nav2 in separate subprocesses in the camera's local ROS domain.
 The lidar gate called inside `stream_velocity` only reads the newest scan file and
 takes a short lock of its own, never the lidar lifecycle lock, and never an RPC.
 Navigation reuses `stream_velocity` and never retries a goal or velocity after an
-unknown outcome. Hardware-free tests: `test_lidar_navigation.py`; see
+unknown outcome. The D415 obstacle worker
+(`features/robot_navigation/depth_worker.py`) is one more ROS subprocess with
+BestEffort/KeepLast(1) image readers at 10 Hz; the gate reads its newest file only.
+Hardware-free tests: `test_lidar_navigation.py`, `test_depth_obstacles.py`,
+`test_depth_monitor.py`; see
 [LIDAR_ROS2.md](LIDAR_ROS2.md).
 
 Run from the repository root. Tests use mocked clients and do not move the robot:

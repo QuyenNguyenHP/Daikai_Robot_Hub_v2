@@ -5,7 +5,8 @@ RobotControlService.stream_velocity while all of these hold:
   * a browser lease is renewed (heartbeat at least every LEASE_SECONDS),
   * the newest cmd_vel is younger than CMD_VEL_MAX_AGE,
   * the goal is still active in move_base.
-stream_velocity adds the live FSM check, speed limits and the lidar gate.
+stream_velocity adds the live FSM check, speed limits and the obstacle gate
+(lidar and D415). The D415 camera is reserved while a session runs.
 A failure or unknown outcome ends the session with a zero command; nothing is
 retried automatically.
 
@@ -31,6 +32,8 @@ MAX_LINEAR = 0.5
 MAX_TURN = 1.0
 GOAL_TIMEOUT_SECONDS = 600.0
 TRACE_PERIOD = 0.2
+BEND_TURN = 0.1           # rad/s: below this Nav2 goes straight on
+MAX_OBSTACLE_TURN = 2.2 * math.pi
 TRACE_SAMPLES = 3000      # 10 minutes at 5 Hz
 FINAL_STATES = {'SUCCEEDED', 'ABORTED', 'REJECTED', 'PREEMPTED', 'RECALLED', 'LOST', 'CANCELLED'}
 
@@ -41,6 +44,34 @@ class NavigationError(RuntimeError):
 
 def clamp(value, limit):
     return max(-limit, min(limit, value))
+
+
+class ObstacleTurn:
+    """Turn in place when the plan bends but the front corridor is blocked.
+
+    The gate would zero vx and leave only the small wz of a curve, which the R1
+    ignores, so the robot would stand still in front of the obstacle. It turns
+    at most about once around, and not at all when there is no way around.
+    """
+
+    def __init__(self, max_turn):
+        self.max_turn = max_turn
+        self.turned = 0.0
+
+    def apply(self, velocity, blocked, no_way, dt):
+        """(velocity, label or None) for one command."""
+        vx, _, wz = velocity
+        if vx > 0 and not blocked:
+            self.turned = 0.0
+            return velocity, None
+        if no_way and (blocked or vx == 0):
+            return ZERO, 'Waiting: no way around the obstacle'
+        if not blocked or vx <= 0:
+            return velocity, None
+        if abs(wz) < BEND_TURN or self.turned > MAX_OBSTACLE_TURN:
+            return ZERO, 'Waiting: obstacle ahead'
+        self.turned += self.max_turn * dt
+        return (0.0, 0.0, -self.max_turn), 'Turning away from an obstacle'
 
 
 def command_from(navigation, *, now_age_limit=CMD_VEL_MAX_AGE, max_linear=MAX_LINEAR, max_turn=MAX_TURN):
@@ -66,10 +97,11 @@ def command_from(navigation, *, now_age_limit=CMD_VEL_MAX_AGE, max_linear=MAX_LI
 
 
 class RobotNavigationService:
-    def __init__(self, lidar, controller, imu=None):
+    def __init__(self, lidar, controller, imu=None, camera=None):
         self.lidar = lidar
         self.controller = controller
         self.imu = imu                       # status() of the shared low-state reader, read only
+        self.camera = camera                 # shared D415 service: kept running during a session
         self._trace = deque(maxlen=TRACE_SAMPLES)
         self._trace_info = {}
         self._lock = threading.Lock()
@@ -93,7 +125,7 @@ class RobotNavigationService:
                     'lease_remaining_seconds': max(0.0, LEASE_SECONDS - (time.monotonic() - self._lease_at)) if running else 0.0}
 
     def start_path(self, points, yaw=None, *, max_linear=MAX_LINEAR, max_turn=MAX_TURN):
-        """Follow the drawn points exactly; an obstacle stops the robot, it never detours."""
+        """Follow the drawn points; the worker asks Nav2 for a way around unexpected obstacles."""
         if not points:
             raise NavigationError('Draw at least one point.')
         x, y = points[-1]
@@ -118,9 +150,17 @@ class RobotNavigationService:
             raise NavigationError('Lidar scan is not fresh.')
         if not status['gate']['enabled']:
             raise NavigationError('Enable the lidar safety gate before navigating.')
+        depth = status['depth']
+        if not depth['ready']:
+            raise NavigationError('%s. Navigation needs the D415 for low obstacles.' % depth['reason'])
         pose = status.get('pose') or {}
         if pose.get('age_s') is None or pose['age_s'] > 1.0:
             raise NavigationError('Robot pose on the map is not available yet. Set the initial pose.')
+        if self.camera is not None:
+            try:
+                self.camera.acquire('navigation')
+            except Exception as exc:
+                raise NavigationError(str(exc)) from exc
         try:
             path = None
             if send is None:
@@ -129,9 +169,11 @@ class RobotNavigationService:
                 path = send()
                 x, y, yaw = path['poses'][-1]
         except PathError as exc:             # refused before anything was sent
+            self._release_camera()
             raise NavigationError(str(exc)) from exc
         except Exception:
             # Unknown outcome: make sure move_base is not left with a live goal.
+            self._release_camera()
             try:
                 self.lidar.cancel_goal()
             except Exception:
@@ -157,6 +199,10 @@ class RobotNavigationService:
             self._thread.start()
             token = self._token
         return dict(self.status(), lease_token=token)
+
+    def _release_camera(self):
+        if self.camera is not None:
+            self.camera.release('navigation')
 
     def heartbeat(self, token):
         with self._lock:
@@ -211,6 +257,7 @@ class RobotNavigationService:
     def _run(self, max_linear, max_turn):
         started = time.monotonic()
         last_sample = [-TRACE_PERIOD]
+        obstacle_turn = ObstacleTurn(max_turn)
 
         def target(dt):
             with self._lock:
@@ -233,6 +280,11 @@ class RobotNavigationService:
                         state.lower(), navigation.get('status_text') or '')
                 return None
             velocity, label = command_from(navigation, max_linear=max_linear, max_turn=max_turn)
+            if velocity != ZERO:
+                velocity, waiting = obstacle_turn.apply(
+                    velocity, velocity[0] > 0 and self.lidar.front_blocked() is True,
+                    navigation.get('detour') == 'blocked', dt)
+                label = waiting or label
             with self._lock:
                 self._state = label
                 self._velocity = velocity
@@ -249,6 +301,7 @@ class RobotNavigationService:
                 self._error = str(exc)
                 self._state = 'Fault: stopped; start a new goal explicitly'
         finally:
+            self._release_camera()
             try:
                 state = (self.lidar.navigation() or {}).get('state')
                 if state not in FINAL_STATES:
@@ -266,7 +319,9 @@ class RobotNavigationService:
             with self._lock:
                 self._velocity = ZERO
                 self._token = None
-                if self._state in ('Waiting for a plan', 'Following plan', 'Waiting for move_base velocity'):
+                if self._state in ('Waiting for a plan', 'Following plan', 'Waiting for move_base velocity',
+                                   'Turning away from an obstacle', 'Waiting: obstacle ahead',
+                                   'Waiting: no way around the obstacle'):
                     self._state = 'Stopped'
 
     def stop(self):
