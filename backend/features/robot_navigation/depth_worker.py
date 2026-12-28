@@ -128,9 +128,14 @@ class DepthNode(Node):
         if stamp <= self.last_stamp or not 0 <= age <= MAX_FRAME_AGE:
             return
         self.last_stamp = stamp
-        if (info.width, info.height) != (message.width, message.height):
-            raise ValueError('Depth image and CameraInfo sizes differ.')
         now = time.monotonic()
+        if (info.width, info.height) != (message.width, message.height):
+            # The RealSense driver now and then publishes one frame that is not
+            # aligned (480x270). Skip it; the last state ages and stops the robot
+            # if no good frame follows.
+            if self.times and now - self.times[-1] < MAX_FRAME_AGE:
+                return
+            raise ValueError('Depth image and CameraInfo sizes differ.')
         captured_at = now - age
         k = np.asarray(info.k, dtype=np.float64).reshape(3, 3)
         if not np.isfinite(k).all() or k[0, 0] <= 0 or k[1, 1] <= 0:

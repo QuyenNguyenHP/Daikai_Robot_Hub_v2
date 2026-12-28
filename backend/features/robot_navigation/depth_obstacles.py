@@ -45,7 +45,7 @@ def camera_points(depth, k, step=2):
     x = (columns * step - k[0][2]) / k[0][0] * z
     y = (rows * step - k[1][2]) / k[1][1] * z
     # Far surfaces beyond MAX_DEPTH still count as "seen".
-    seen = np.count_nonzero(np.isfinite(depth) & (depth >= MIN_DEPTH))
+    seen = int(np.count_nonzero(np.isfinite(depth) & (depth >= MIN_DEPTH)))
     return np.stack((x, y, z), axis=1), seen / float(max(1, depth.size))
 
 
