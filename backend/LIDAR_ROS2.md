@@ -72,7 +72,7 @@ amcl's recovery (random particle injection), which runs when the scan fit drops
 
 **Behaviour tree.** [navigate_no_spin.xml](features/lidar_slam/launch/config/navigate_no_spin.xml)
 replans at 1 Hz. Its recovery only clears costmaps and waits. There is no
-autonomous Spin or BackUp. After 4 failed recoveries, or 30 s without
+autonomous Spin or BackUp. After 4 failed recoveries, or 70 s without
 progress, the goal ends as ABORTED.
 
 ## Safety gate (autonomous only)
@@ -223,16 +223,21 @@ that are not walls of the map. When one is within 0.45 m of the path, it asks
 Nav2's planner for a way to the path behind the obstacle, and the robot follows
 the drawn path again from there ([detour.py](features/robot_navigation/detour.py)).
 Without a way around, or with an obstacle on the end of the path, the robot waits
-and asks again every 2 s; the session ends as ABORTED after 30 s without progress. Nav2 fixes the
+and asks again every 2 s; the session ends after 60 s without progress. Nav2 fixes the
 path end in `odom`, so the worker sends the same path again when localization
 moves `map -> odom`. Lease, speed limits, gate, Stop and trace are the same as
 for a goal.
 
 **At an obstacle.** The gate zeroes `vx` when the front corridor is blocked, and
-the R1 ignores the small `wz` of a curve. When the plan bends, the Hub therefore
-turns the robot in place towards the bend, at most about half a turn, until the
-front is clear. When the plan goes straight on, or there is no way around, it
-stands still.
+the R1 ignores the small `wz` of a curve. After 0.5 s the Hub therefore looks for
+the smallest turn that frees the corridor (`lidar_gate.clear_heading`), prefers the
+side to which the plan bends, turns by that angle measured with the IMU, stands
+0.7 s and looks again. It turns at most 60°, or 25° when the plan goes straight
+on. After four turns without progress it tries only every 8 s.
+
+**Out of reach.** After 5 s without driving 0.15 m the page shows what blocks the
+robot and counts down; after 60 s the session ends with "Cannot reach the goal".
+An abort by Nav2 is reported the same way.
 
 **Turns in place** go to the side Nav2 asks for. A new turn keeps its side for
 0.8 s, because Nav2's sign flickers while the target is almost behind the robot.

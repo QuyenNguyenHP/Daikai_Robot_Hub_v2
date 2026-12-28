@@ -14,3 +14,5 @@
 .navigation-pictures figcaption { margin-top: 4px; color: var(--muted); font-size: 12px; }
 .navigation-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 8px 0; color: var(--muted); font-size: 12px; }
 .navigation-legend i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px; }
+.navigation-alert { margin: 12px 0; padding: 12px 14px; border: 1px solid #ff4650; border-radius: 10px; background: rgba(255, 70, 80, 0.16); color: #ffd9dc; font-size: 14px; line-height: 1.45; }
+.navigation-alert strong { display: block; margin-bottom: 2px; color: #fff; font-size: 15px; }

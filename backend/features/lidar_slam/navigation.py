@@ -33,10 +33,21 @@ MAX_TURN = 1.0
 GOAL_TIMEOUT_SECONDS = 600.0
 TRACE_PERIOD = 0.2
 BEND_TURN = 0.1           # rad/s: below this Nav2 goes straight on
-MAX_OBSTACLE_TURN = 1.1 * math.pi
 MAX_TOTAL_TURN = 3 * math.pi
 PROGRESS_M = 0.3
 TURN_HOLD_S = 0.8
+# Turn at an obstacle: see TurnControl.
+LOOK_S = 0.5
+RETRY_S = 8.0
+MAX_TRIES = 4
+BEND_LIMIT = math.radians(60)
+STRAIGHT_LIMIT = math.radians(25)
+TURN_COAST_S = 0.2         # the R1 turns on about this long after the command ends
+SETTLE_S = 0.7             # until the D415 shows the new view
+# Without 0.15 m of driving the goal counts as out of reach: shown after 5 s, stopped after 60 s.
+WAIT_PROGRESS_M = 0.15
+WAIT_SHOWN_S = 5.0
+WAIT_LIMIT_S = 60.0
 TRACE_SAMPLES = 3000      # 10 minutes at 5 Hz
 FINAL_STATES = {'SUCCEEDED', 'ABORTED', 'REJECTED', 'PREEMPTED', 'RECALLED', 'LOST', 'CANCELLED'}
 
@@ -49,12 +60,18 @@ def clamp(value, limit):
     return max(-limit, min(limit, value))
 
 
+def wrap(angle):
+    return math.atan2(math.sin(angle), math.cos(angle))
+
+
 class TurnControl:
     """In-place turns of one session: their direction, and an end to turning.
 
     * At a blocked front corridor the gate would zero vx and leave only the small
-      wz of a curve, which the R1 ignores. When the plan bends there, the robot
-      turns in place to the side of the bend, at most about half a turn.
+      wz of a curve, which the R1 ignores. The robot instead turns once by the
+      angle that frees the corridor, measured with the IMU, stops, and looks
+      again. Turning until the camera shows a free corridor overshoots by its
+      delay: in a narrow passage the robot swung left and right (2026-12-28).
     * With the target almost behind the robot Nav2's sign flickers. A new turn
       keeps its direction for TURN_HOLD_S.
     * The session ends when the robot has turned MAX_TOTAL_TURN without driving
@@ -64,42 +81,101 @@ class TurnControl:
     def __init__(self, max_turn):
         self.max_turn = max_turn
         self.turned = 0.0            # rad since the last progress
-        self.away = 0.0              # part of it at an obstacle
         self.driven = 0.0
         self.direction = 0.0
         self.held = 0.0
+        self.blocked = 0.0           # how long the front has been blocked
+        self.goal = None             # turn at an obstacle: signed angle still to go
+        self.heading = None
+        self.running = 0.0
+        self.pause = 0.0             # stand still, then look again
+        self.tries = 0
 
-    def apply(self, velocity, blocked, no_way, dt):
-        """(velocity, label or None) for one command."""
-        vx, _, wz = velocity
-        in_place = abs(vx) < 1e-3
-        label = None
-        if not in_place and not blocked:
-            self.direction = 0.0
-            self.driven += vx * dt
-            if self.driven >= PROGRESS_M:
-                self.turned = self.away = self.driven = 0.0
-            return velocity, None
-        if no_way:
-            return ZERO, 'Waiting: no way around the obstacle'
-        if not in_place:
-            if abs(wz) < BEND_TURN or self.away > MAX_OBSTACLE_TURN:
-                self.direction = 0.0
-                return ZERO, 'Waiting: obstacle ahead'
-            wz = math.copysign(self.max_turn, wz)
-            self.away += self.max_turn * dt
-            label = 'Turning away from an obstacle'
-        if abs(wz) < 1e-3:
-            return velocity, None
-        if wz * self.direction <= 0 and (not self.direction or self.held >= TURN_HOLD_S):
-            self.direction, self.held = math.copysign(1.0, wz), 0.0
-        self.held += dt
-        wz = math.copysign(wz, self.direction)
+    def _count(self, wz, dt):
         self.turned += abs(wz) * dt
         if self.turned > MAX_TOTAL_TURN:
-            raise NavigationError('The robot turned one and a half times without getting ahead. '
-                                  'Check the position on the map and the obstacles, then start again.')
-        return (0.0, 0.0, wz), label
+            raise NavigationError('Cannot reach the goal: the robot turned one and a half times without getting '
+                                  'ahead. Check the position on the map and the obstacles, then start again.')
+        return (0.0, 0.0, wz)
+
+    def _turn_away(self, heading, dt):
+        """One step of the turn at an obstacle, None when it is done."""
+        self.running += dt
+        if heading is None:          # no IMU: assume the robot follows the command
+            self.goal -= math.copysign(self.max_turn * dt, self.goal)
+            left = abs(self.goal)
+        else:
+            if self.heading is not None:
+                self.goal -= wrap(heading[0] - self.heading)
+            self.heading = heading[0]
+            left = abs(self.goal) - TURN_COAST_S * abs(heading[1])
+        if left <= 0 or self.goal * self.side <= 0 or self.running > self.limit:
+            self.goal = None
+            self.pause = SETTLE_S
+            return None
+        return self._count(math.copysign(self.max_turn, self.goal), dt)
+
+    def apply(self, velocity, blocked, no_way, dt, heading=None, clear=None):
+        """(velocity, label or None) for one command.
+
+        `heading` is (IMU heading, rate); clear(side, limit) gives the turn that
+        frees the front corridor.
+        """
+        vx, _, wz = velocity
+        in_place = abs(vx) < 1e-3
+        if no_way and (blocked or in_place):
+            self.goal, self.blocked = None, 0.0
+            return ZERO, 'Waiting: no way around the obstacle'
+        if self.goal is not None:
+            step = self._turn_away(heading, dt)
+            return step or ZERO, 'Turning away from an obstacle'
+        if self.pause > 0:
+            self.pause -= dt
+            return ZERO, 'Turning away from an obstacle'
+        if in_place:
+            self.blocked = 0.0
+            if abs(wz) < 1e-3:
+                return velocity, None
+            if wz * self.direction <= 0 and (not self.direction or self.held >= TURN_HOLD_S):
+                self.direction, self.held = math.copysign(1.0, wz), 0.0
+            self.held += dt
+            return self._count(math.copysign(wz, self.direction), dt), None
+        self.direction = 0.0
+        if not blocked:
+            self.blocked = 0.0
+            self.driven += vx * dt
+            if self.driven >= PROGRESS_M:
+                self.turned = self.driven = 0.0
+                self.tries = 0
+            return velocity, None
+        self.blocked += dt
+        # Give the planner time to go around first, and somebody walking by time to leave.
+        if self.blocked >= (LOOK_S if self.tries < MAX_TRIES else RETRY_S) and clear is not None:
+            self.blocked = 0.0
+            bends = abs(wz) >= BEND_TURN
+            angle = clear(wz if bends else 0.0, BEND_LIMIT if bends else STRAIGHT_LIMIT)
+            if angle:
+                self.tries += 1
+                self.goal, self.side = angle, math.copysign(1.0, angle)
+                self.heading = heading[0] if heading else None
+                self.running, self.limit = 0.0, abs(angle) / 0.5 + 2.5
+                return self._turn_away(heading, dt) or ZERO, 'Turning away from an obstacle'
+        return ZERO, 'Waiting: obstacle ahead'
+
+
+class WaitLimit:
+    """Seconds without getting ahead; the session ends after WAIT_LIMIT_S."""
+
+    def __init__(self):
+        self.seconds = 0.0
+        self.driven = 0.0
+
+    def update(self, sent, dt):
+        self.driven += (sent[0] if sent else 0.0) * dt
+        self.seconds += dt
+        if self.driven >= WAIT_PROGRESS_M:
+            self.seconds = self.driven = 0.0
+        return self.seconds
 
 
 def command_from(navigation, *, now_age_limit=CMD_VEL_MAX_AGE, max_linear=MAX_LINEAR, max_turn=MAX_TURN):
@@ -131,6 +207,7 @@ class RobotNavigationService:
         self._stop = threading.Event()
         self._stopped_by_user = False
         self._thread = None
+        self._waiting = None         # {'reason', 'seconds', 'limit_s'} while the robot gets nowhere
         self._token = None
         self._lease_at = 0.0
         self._state = 'Stopped'
@@ -143,7 +220,7 @@ class RobotNavigationService:
         with self._lock:
             running = self._thread is not None and self._thread.is_alive()
             return {'running': running, 'stop_requested': running and self._stop.is_set(),
-                    'state': self._state, 'error': self._error, 'velocity': list(self._velocity),
+                    'state': self._state, 'error': self._error, 'waiting': self._waiting, 'velocity': list(self._velocity),
                     'goal': self._goal, 'result': self._result,
                     'lease_remaining_seconds': max(0.0, LEASE_SECONDS - (time.monotonic() - self._lease_at)) if running else 0.0}
 
@@ -288,6 +365,7 @@ class RobotNavigationService:
         started = time.monotonic()
         last_sample = [-TRACE_PERIOD]
         turns = TurnControl(max_turn)
+        wait = WaitLimit()
 
         def target(dt):
             with self._lock:
@@ -308,16 +386,29 @@ class RobotNavigationService:
                     self._result = state
                     self._state = 'Goal reached' if state == 'SUCCEEDED' else 'Stopped: move_base %s %s' % (
                         state.lower(), navigation.get('status_text') or '')
+                    if state in ('ABORTED', 'REJECTED'):
+                        self._error = 'Cannot reach the goal: %s.' % (
+                            navigation.get('status_text') or 'Nav2 found no way (%s)' % state.lower())
                 return None
+            seconds = wait.update(self.controller.last_stream_velocity, dt)
+            obstacle = self.lidar.front_obstacle() if seconds >= WAIT_SHOWN_S else None
+            reason = ('%s sees an obstacle %.2f m ahead' % (obstacle['source'], obstacle['distance_m']) if obstacle
+                      else 'no free way to it was found')
+            if seconds >= WAIT_LIMIT_S:
+                raise NavigationError('Cannot reach the goal: %s. Stopped after waiting %d s.' % (reason, WAIT_LIMIT_S))
             velocity, label = command_from(navigation, max_linear=max_linear, max_turn=max_turn)
             if velocity != ZERO:
                 velocity, waiting = turns.apply(
                     velocity, velocity[0] > 0 and self.lidar.front_blocked() is True,
-                    navigation.get('detour') == 'blocked', dt)
+                    navigation.get('detour') == 'blocked', dt,
+                    self.lidar.imu_heading(), self.lidar.clear_heading)
                 label = waiting or label
             with self._lock:
                 self._state = label
                 self._velocity = velocity
+                # A long turn in place is no wait.
+                self._waiting = {'reason': reason, 'seconds': int(seconds), 'limit_s': int(WAIT_LIMIT_S)} if (
+                    seconds >= WAIT_SHOWN_S and (obstacle or velocity == ZERO)) else None
             elapsed = time.monotonic() - started
             if elapsed - last_sample[0] >= TRACE_PERIOD:
                 last_sample[0] = elapsed
@@ -329,7 +420,8 @@ class RobotNavigationService:
         except Exception as exc:
             with self._lock:
                 self._error = str(exc)
-                self._state = 'Fault: stopped; start a new goal explicitly'
+                self._state = ('Stopped: cannot reach the goal' if str(exc).startswith('Cannot reach')
+                               else 'Fault: stopped; start a new goal explicitly')
         finally:
             self._release_camera()
             try:
@@ -348,6 +440,7 @@ class RobotNavigationService:
                         self._error = self._error or 'Could not localize after stopping: %s' % exc
             with self._lock:
                 self._velocity = ZERO
+                self._waiting = None
                 self._token = None
                 if self._state in ('Waiting for a plan', 'Following plan', 'Waiting for move_base velocity',
                                    'Turning away from an obstacle', 'Waiting: obstacle ahead',

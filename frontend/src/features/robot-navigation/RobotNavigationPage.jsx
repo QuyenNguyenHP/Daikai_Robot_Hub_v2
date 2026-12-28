@@ -203,11 +203,15 @@ export function RobotNavigationPage() {
                 : <button className="button primary" disabled={cannotStart || !pendingGoal}
                   onClick={() => start(() => startNavigation({ x: pendingGoal.x, y: pendingGoal.y, yaw: pendingGoal.yaw, ...speeds }))}>Go to goal</button>}
           </div>
+          {motion?.running && motion.waiting && (
+            <p className="navigation-alert" role="alert"><strong>Cannot reach the goal right now</strong>
+              {motion.waiting.reason.charAt(0).toUpperCase() + motion.waiting.reason.slice(1)}. The robot waits and keeps looking; navigation stops in {Math.max(0, motion.waiting.limit_s - motion.waiting.seconds)} s.</p>
+          )}
           {motion?.running && nav?.detour === 'around' && <p className="mode-detail">Going around an obstacle on the drawn path.</p>}
           {motion?.running && nav?.detour === 'blocked' && <p className="error-message">No way around the obstacle yet. The robot waits and keeps looking.</p>}
           <p className="mode-detail">{motion?.state || 'Stopped'}{motion?.velocity && motion.running ? ` · vx ${motion.velocity[0].toFixed(2)} m/s, wz ${motion.velocity[2].toFixed(2)} rad/s` : ''}</p>
           <p className="mode-detail">Requires FSM 811/816 (now {fsm ?? '—'}), a fresh lidar scan and D415 depth, and the safety gate enabled (Lidar & SLAM page). Leaving or hiding this page stops the robot. Keep the remote stop ready.</p>
-          {motion?.error && <p className="error-message">{motion.error}</p>}
+          {motion?.error && <p className={motion.error.startsWith('Cannot reach') ? 'navigation-alert' : 'error-message'} role="alert">{motion.error}</p>}
         </section>
 
         <DepthPanel depth={depth} gate={status?.gate?.settings} locked={locked || Boolean(motion?.running)} busy={busy} run={run} />

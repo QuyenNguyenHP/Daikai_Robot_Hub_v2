@@ -29,7 +29,7 @@ from pathlib import Path
 
 from backend.core.paths import PROJECT_ROOT as REPOSITORY
 from backend.features.lidar_slam import drawn_path, keepout, lidar_gate, map_files
-from backend.features.robot_navigation.depth_monitor import DepthMonitor
+from backend.features.robot_navigation.depth_monitor import MIN_CELLS, DepthMonitor
 from backend.infrastructure.ros2.runtime import ros_environment, ros_prefix
 
 LAUNCH_DIRECTORY = Path(__file__).resolve().parent / 'launch'
@@ -308,6 +308,32 @@ class Ros2LidarService:
             settings = dict(self._gate_settings)
         states = (self.gate_state()['directions'], self.depth.state(settings)['directions'])
         return any(directions is not None and directions['front']['blocked'] for directions in states)
+
+    def front_obstacle(self):
+        """{'source', 'distance_m'} of the nearest obstacle blocking the front corridor, or None."""
+        with self._gate_lock:
+            settings = dict(self._gate_settings)
+        found = [(state['front']['nearest_m'], source) for source, state in (
+            ('lidar', self.gate_state()['directions']), ('D415', self.depth.state(settings)['directions']))
+            if state is not None and state['front']['blocked']]
+        return {'source': min(found)[1], 'distance_m': round(min(found)[0], 2)} if found else None
+
+    def clear_heading(self, prefer, limit):
+        """Turn in place that frees the front corridor for both sensors, None without one."""
+        with self._gate_lock:
+            settings = dict(self._gate_settings)
+        scan, _ = self.scan()
+        return lidar_gate.clear_heading(
+            (((scan or {}).get('points') or [], settings['min_points']),
+             (self._read_json('depth.json').get('points') or [], MIN_CELLS)), settings, prefer, limit)
+
+    def imu_heading(self):
+        """(heading rad, turn rate rad/s) from the IMU, None when older than 0.3 s."""
+        rows = list(self._imu_rows)[-3:]
+        if len(rows) < 3 or time.monotonic() - rows[-1][0] > 0.3 or rows[-1][0] <= rows[0][0]:
+            return None
+        turned = math.atan2(math.sin(rows[-1][1] - rows[0][1]), math.cos(rows[-1][1] - rows[0][1]))
+        return rows[-1][1], turned / (rows[-1][0] - rows[0][0])
 
     def last_gate(self):
         with self._gate_lock:

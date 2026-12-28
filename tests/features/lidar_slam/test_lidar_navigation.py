@@ -1,4 +1,5 @@
 """Lidar gate, navigation session and ROS2 lidar service checks. No ROS, no robot motion."""
+import math
 import json
 import re
 import tempfile
@@ -16,6 +17,7 @@ from backend.features.lidar_slam.navigation import (
     ZERO,
     NavigationError,
     TurnControl,
+    WaitLimit,
     RobotNavigationService,
     command_from,
 )
@@ -398,10 +400,13 @@ class NavigationTests(unittest.TestCase):
         base.update(status)
         lidar.status.return_value = base
         lidar.navigation_active.return_value = True
+        lidar.imu_heading.return_value = None
+        lidar.clear_heading.return_value = None
+        lidar.front_obstacle.return_value = {'source': 'D415', 'distance_m': 0.42}
         return lidar
 
     def test_start_requires_navigation_fresh_scan_gate_and_pose(self):
-        controller = Mock(network_interface='test')
+        controller = Mock(network_interface='test', last_stream_velocity=None)
         for status in ({'mode': 'mapping'}, {'gate': {'fresh': False, 'enabled': True}},
                        {'gate': {'fresh': True, 'enabled': False}}, {'pose': None},
                        {'depth': {'ready': False, 'reason': 'D415 floor is not calibrated'}}):
@@ -417,7 +422,7 @@ class NavigationTests(unittest.TestCase):
                        {'state': 'ACTIVE', 'cmd_vel': {'vx': 0.2, 'vy': 0, 'wz': 0.1, 'age_s': 0.9}},
                        {'state': 'SUCCEEDED'}])
         lidar.navigation.side_effect = lambda: next(states, {'state': 'SUCCEEDED'})
-        controller = Mock(network_interface='test')
+        controller = Mock(network_interface='test', last_stream_velocity=None)
         outputs = []
 
         def stream(target, *, stop_event, recheck_locomotion):
@@ -470,7 +475,7 @@ class NavigationTests(unittest.TestCase):
     def stopped_session(self, end, failure=None):
         lidar = self.lidar()
         lidar.navigation.return_value = {'state': 'ACTIVE'}
-        controller = Mock(network_interface='test')
+        controller = Mock(network_interface='test', last_stream_velocity=None)
 
         def stream(target, *, stop_event, recheck_locomotion):
             stop_event.wait(2)
@@ -498,7 +503,7 @@ class NavigationTests(unittest.TestCase):
     def test_expired_lease_stops_and_cancels_goal(self):
         lidar = self.lidar()
         lidar.navigation.return_value = {'state': 'ACTIVE', 'cmd_vel': {'vx': 0.2, 'vy': 0, 'wz': 0, 'age_s': 0}}
-        controller = Mock(network_interface='test')
+        controller = Mock(network_interface='test', last_stream_velocity=None)
 
         def stream(target, *, stop_event, recheck_locomotion):
             with service._lock:
@@ -517,7 +522,7 @@ class NavigationTests(unittest.TestCase):
         lidar = self.lidar()
         lidar.navigation.return_value = {'state': 'ACTIVE', 'cmd_vel': dict(command, vy=0, age_s=0.05), **nav}
         lidar.front_blocked.return_value = blocked
-        controller = Mock(network_interface='test')
+        controller = Mock(network_interface='test', last_stream_velocity=None)
         outputs = []
         controller.stream_velocity.side_effect = lambda target, **_: outputs.append(target(0.05))
         service = RobotNavigationService(lidar, controller)
@@ -525,12 +530,9 @@ class NavigationTests(unittest.TestCase):
         service._thread.join(2)
         return outputs
 
-    def test_bending_plan_turns_in_place_at_an_obstacle(self):
-        self.assertEqual(self.session_outputs({'vx': 0.4, 'wz': 0.3}, True), [(0.0, 0.0, 0.9)])
-        self.assertEqual(self.session_outputs({'vx': 0.4, 'wz': -0.3}, True), [(0.0, 0.0, -0.9)])
+    def test_blocked_front_waits_first_and_free_front_drives(self):
+        self.assertEqual(self.session_outputs({'vx': 0.4, 'wz': 0.3}, True), [ZERO])
         self.assertEqual(self.session_outputs({'vx': 0.4, 'wz': 0.3}, False), [(0.4, 0.0, 0.3)])
-        # Straight on: wait, the robot must not start to spin.
-        self.assertEqual(self.session_outputs({'vx': 0.4, 'wz': 0.02}, True), [ZERO])
 
     def test_robot_waits_without_spinning_when_there_is_no_way_around(self):
         self.assertEqual(self.session_outputs({'vx': 0.4, 'wz': 0.3}, True, detour='blocked'), [ZERO])
@@ -538,18 +540,128 @@ class NavigationTests(unittest.TestCase):
         # The planner may still find a way: keep approaching while the front is clear.
         self.assertEqual(self.session_outputs({'vx': 0.4, 'wz': 0.0}, False, detour='blocked'), [(0.4, 0.0, 0.0)])
 
-    def test_turning_away_ends_after_about_half_a_turn(self):
-        turn = TurnControl(0.9)
-        outputs = [turn.apply((0.4, 0.0, 0.3), True, False, 0.1)[0] for _ in range(100)]
-        self.assertEqual(outputs[0], (0.0, 0.0, 0.9))
-        self.assertEqual(outputs[-1], ZERO)
-        self.assertAlmostEqual(sum(v != ZERO for v in outputs) * 0.09, 1.1 * 3.1416, delta=0.2)
-        # One free step is no progress; 0.3 m is.
-        self.assertEqual(turn.apply((0.4, 0.0, 0.3), False, False, 0.1)[0], (0.4, 0.0, 0.3))
-        self.assertEqual(turn.apply((0.4, 0.0, 0.3), True, False, 0.1)[0], ZERO)
-        for _ in range(8):
-            turn.apply((0.4, 0.0, 0.0), False, False, 0.1)
-        self.assertEqual(turn.apply((0.4, 0.0, 0.3), True, False, 0.1)[0], (0.0, 0.0, 0.9))
+    def test_turn_at_an_obstacle_is_measured_and_not_repeated_by_late_images(self):
+        turn, heading, rate, asked = TurnControl(1.0), 0.0, 0.0, []
+
+        def clear(side, limit):
+            asked.append(side)
+            return -0.5
+        moved = []
+        for _ in range(60):            # the picture stays "blocked" for the whole time
+            velocity, label = turn.apply((0.4, 0.0, -0.3), True, False, 0.05, (heading, rate), clear)
+            rate += max(-0.2, min(0.2, velocity[2] - rate))     # follows late, coasts
+            heading += rate * 0.05
+            moved.append(velocity)
+            if turn.pause > 0 and turn.pause < 0.1:
+                break
+        self.assertEqual(asked, [-0.3])
+        self.assertEqual({v[2] for v in moved}, {0.0, -1.0})    # one side only
+        self.assertAlmostEqual(heading, -0.5, delta=0.15)
+        self.assertEqual(turn.apply((0.4, 0.0, -0.3), False, False, 0.2, (heading, 0.0), clear)[1],
+                         'Turning away from an obstacle')
+        self.assertEqual(turn.apply((0.4, 0.0, -0.3), False, False, 0.05, (heading, 0.0), clear)[0], (0.4, 0.0, -0.3))
+
+    def test_turns_at_an_obstacle_become_rare_but_do_not_end(self):
+        turn, times = TurnControl(1.0), []
+        for i in range(1200):
+            turn.turned = 0.0
+            turn.apply((0.4, 0.0, 0.3), True, False, 0.05, None, lambda side, limit: times.append(i * 0.05) or 0.2)
+        gaps = [b - a for a, b in zip(times, times[1:])]
+        self.assertLess(gaps[0], 3)
+        self.assertGreater(gaps[-1], 7)
+        self.assertGreater(times[-1], 45)
+
+    def test_clear_heading_finds_the_free_side_of_a_narrow_passage(self):
+        def free(points, prefer=0.0):
+            return lidar_gate.clear_heading([(points, 2)], SETTINGS, prefer)
+        left = [(0.55 + i * 0.05, 0.25 + j * 0.05) for i in range(4) for j in range(4)]
+        self.assertLess(free(left), 0)                                  # as on 2026-12-28: turn right
+        self.assertGreater(free([(x, -y) for x, y in left]), 0)
+        self.assertGreater(free([(0.6, 0.0), (0.6, 0.02)], 1.0), 0)     # straight ahead: the plan decides
+        self.assertLess(free([(0.6, 0.0), (0.6, 0.02)], -1.0), 0)
+        self.assertIsNone(free([(0.6, y / 20) for y in range(-60, 61)]))
+        self.assertEqual(free([]), 0.0)
+
+    # D415 cells where the robot stood waiting on 2026-12-28: a passage about 0.75 m wide.
+    PASSAGE = [
+        (0.37, 0.49), (0.38, -0.62), (0.38, -0.57), (0.38, 0.44), (0.38, 0.47), (0.39, -0.62), (0.42, -0.68),
+        (0.42, -0.62), (0.42, -0.57), (0.42, -0.53), (0.42, -0.52), (0.42, 0.42), (0.42, 0.47), (0.42, 0.49),
+        (0.43, -0.56), (0.43, 0.45), (0.44, -0.66), (0.44, -0.61), (0.45, -0.71), (0.47, -0.68), (0.47, -0.62),
+        (0.47, -0.53), (0.47, -0.51), (0.47, 0.42), (0.47, 0.45), (0.47, 0.47), (0.48, -0.61), (0.48, -0.56),
+        (0.48, 0.4), (0.49, -0.66), (0.51, -0.76), (0.52, -0.5), (0.53, -0.78), (0.53, -0.72), (0.53, -0.62),
+        (0.53, -0.57), (0.53, -0.55), (0.53, -0.53), (0.53, 0.38), (0.53, 0.41), (0.53, 0.42), (0.54, -0.65),
+        (0.54, -0.6), (0.54, 0.36), (0.55, -0.7), (0.56, -0.75), (0.57, -0.78), (0.57, -0.72), (0.57, -0.68),
+        (0.57, -0.62), (0.57, -0.57), (0.57, -0.53), (0.57, -0.49), (0.57, 0.38), (0.57, 0.42), (0.58, -0.59),
+        (0.58, -0.54), (0.58, 0.42), (0.59, -0.64), (0.59, 0.37), (0.6, -0.69), (0.61, -0.74), (0.62, -0.72),
+        (0.62, -0.68), (0.62, -0.62), (0.62, -0.57), (0.62, 0.28), (0.62, 0.33), (0.62, 0.38), (0.62, 0.42),
+        (0.62, 0.47), (0.62, 0.48), (0.63, -0.58), (0.63, -0.54), (0.63, 0.43), (0.64, -0.63), (0.64, 0.38),
+        (0.65, -0.68), (0.65, 0.28), (0.65, 0.33), (0.66, -0.73), (0.66, 0.23), (0.68, -0.72), (0.68, -0.68),
+        (0.68, -0.62), (0.68, -0.58), (0.68, -0.57), (0.68, 0.23), (0.68, 0.28), (0.68, 0.33), (0.68, 0.38),
+        (0.68, 0.42), (0.68, 0.43), (0.68, 0.53), (0.69, -0.63), (0.69, 0.34), (0.69, 0.39), (0.7, -0.72),
+        (0.7, -0.68), (0.7, 0.29), (0.71, -0.78), (0.71, 0.24), (0.72, -0.78), (0.72, -0.72), (0.72, -0.68),
+        (0.72, -0.62), (0.72, -0.57), (0.72, 0.19), (0.72, 0.23), (0.72, 0.28), (0.72, 0.33), (0.72, 0.38),
+        (0.72, 0.47), (0.72, 0.49), (0.72, 0.53), (0.73, -0.57), (0.74, -0.62), (0.74, 0.34), (0.74, 0.39),
+        (0.75, -0.67), (0.75, 0.29), (0.76, -0.77), (0.76, -0.72), (0.76, 0.24), (0.78, -0.78), (0.78, -0.72),
+        (0.78, -0.68), (0.78, -0.62), (0.78, -0.57), (0.78, -0.56), (0.78, 0.23), (0.78, 0.28), (0.78, 0.33),
+        (0.78, 0.38), (0.78, 0.42), (0.78, 0.53), (0.79, -0.61), (0.79, 0.35), (0.79, 0.4), (0.8, -0.71),
+        (0.8, -0.66), (0.8, 0.3), (0.81, 0.25), (0.81, 0.56), (0.82, -0.68), (0.82, -0.62), (0.82, -0.57),
+        (0.82, -0.53), (0.82, 0.28), (0.82, 0.33), (0.82, 0.38), (0.82, 0.42), (0.83, -0.55), (0.83, 0.46),
+        (0.84, -0.6), (0.85, -0.7), (0.85, -0.65), (0.85, 0.31), (0.86, 0.26), (0.87, 0.51), (0.88, -0.72),
+        (0.88, -0.68), (0.88, -0.62), (0.88, -0.57), (0.88, 0.28), (0.89, -0.6), (0.9, -0.69), (0.9, -0.65),
+        (0.91, -0.74), (0.93, -0.72), (0.93, -0.68), (0.93, -0.62), (0.94, -0.64), (0.95, -0.69),
+        (0.96, -0.74), (0.97, -0.72), (0.97, -0.68),
+    ]
+
+    def test_recorded_narrow_passage_has_a_free_heading(self):
+        settings = dict(SETTINGS, min_points=2)
+        self.assertTrue(lidar_gate.evaluate(self.PASSAGE, settings)['front']['blocked'])
+        angle = lidar_gate.clear_heading([(self.PASSAGE, 2)], settings, -0.37)
+        self.assertAlmostEqual(math.degrees(angle), -12, delta=4)
+        turned = [(math.cos(angle) * x + math.sin(angle) * y, -math.sin(angle) * x + math.cos(angle) * y)
+                  for x, y in self.PASSAGE]
+        self.assertFalse(lidar_gate.evaluate(turned, settings)['front']['blocked'])
+
+    def test_session_ends_with_a_message_after_60_s_without_progress(self):
+        lidar = self.lidar()
+        lidar.navigation.return_value = {'state': 'ACTIVE', 'cmd_vel': {'vx': 0.4, 'vy': 0, 'wz': 0.0, 'age_s': 0.05}}
+        lidar.front_blocked.return_value = True
+        controller = Mock(network_interface='test', last_stream_velocity=(0.0, 0.0, 0.0))
+        shown, steps = [], []
+
+        def stream(target, **_):
+            for i in range(700):
+                target(0.1)
+                steps.append(i * 0.1)
+                shown.append(service.status()['waiting'])
+        controller.stream_velocity.side_effect = stream
+        service = RobotNavigationService(lidar, controller)
+        service.start(1.0, 0.0, 0.0)
+        service._thread.join(5)
+        self.assertAlmostEqual(steps[-1], 60, delta=0.5)
+        self.assertIsNone(shown[10])
+        self.assertEqual(shown[300], {'reason': 'D415 sees an obstacle 0.42 m ahead', 'seconds': 30, 'limit_s': 60})
+        status = service.status()
+        self.assertEqual(status['state'], 'Stopped: cannot reach the goal')
+        self.assertIn('Cannot reach the goal: D415 sees an obstacle 0.42 m ahead', status['error'])
+        self.assertIsNone(status['waiting'])
+        lidar.cancel_goal.assert_called_once_with()
+
+    def test_driving_restarts_the_wait_and_aborted_is_reported(self):
+        wait = WaitLimit()
+        for _ in range(100):
+            wait.update((0.0, 0.0, 1.0), 0.1)
+        self.assertAlmostEqual(wait.seconds, 10, places=3)
+        for _ in range(4):
+            wait.update((0.4, 0.0, 0.0), 0.1)
+        self.assertLess(wait.seconds, 0.2)
+        lidar = self.lidar()
+        lidar.navigation.return_value = {'state': 'ABORTED'}
+        controller = Mock(network_interface='test', last_stream_velocity=None)
+        controller.stream_velocity.side_effect = lambda target, **_: target(0.05)
+        service = RobotNavigationService(lidar, controller)
+        service.start(1.0, 0.0, 0.0)
+        service._thread.join(2)
+        self.assertIn('Cannot reach the goal', service.status()['error'])
 
     def test_flickering_side_does_not_stop_a_turn(self):
         turn = TurnControl(1.0)
@@ -573,7 +685,7 @@ class NavigationTests(unittest.TestCase):
             lidar, camera = self.lidar(), Mock()
             lidar.navigation.return_value = {'state': 'SUCCEEDED'}
             lidar.send_goal.side_effect = failure
-            controller = Mock(network_interface='test')
+            controller = Mock(network_interface='test', last_stream_velocity=None)
             controller.stream_velocity.side_effect = lambda target, **_: target(0.05)
             service = RobotNavigationService(lidar, controller, camera=camera)
             if failure:
@@ -589,13 +701,13 @@ class NavigationTests(unittest.TestCase):
         lidar, camera = self.lidar(), Mock()
         camera.acquire.side_effect = RuntimeError('Start the ROS2 camera node')
         with self.assertRaises(NavigationError):
-            RobotNavigationService(lidar, Mock(network_interface='test'), camera=camera).start(1.0, 0.0, 0.0)
+            RobotNavigationService(lidar, Mock(network_interface='test', last_stream_velocity=None), camera=camera).start(1.0, 0.0, 0.0)
         lidar.send_goal.assert_not_called()
 
     def test_failed_goal_send_cancels_and_does_not_stream(self):
         lidar = self.lidar()
         lidar.send_goal.side_effect = Ros2LidarError('No answer from the lidar bridge')
-        controller = Mock(network_interface='test')
+        controller = Mock(network_interface='test', last_stream_velocity=None)
         service = RobotNavigationService(lidar, controller)
         with self.assertRaises(Ros2LidarError):
             service.start(1.0, 0.0, 0.0)

@@ -10,6 +10,8 @@ Points inside the footprint (the robot's own head, arms or body) are ignored.
 """
 import math
 
+import numpy as np
+
 DEFAULT_SETTINGS = {
     'enabled': True,
     'front_stop_m': 0.5,
@@ -89,6 +91,46 @@ def evaluate(points, settings):
             'blocked': count >= settings['min_points'],
         }
     return result
+
+
+def clear_heading(groups, settings, prefer=0.0, limit=math.radians(60)):
+    """Smallest turn in place (rad, left positive) after which the front corridor is free.
+
+    `groups` are (points, min_points) per sensor. A turn away from the side
+    `prefer` (the sign of the plan's bend) counts as 20 degrees longer. The turn
+    goes a little into the free range, so a small error does not block it again.
+    None when no heading within `limit` is free. In a narrow passage, where none
+    has room to spare, the corridor of the gate itself is enough.
+    """
+    found = _clear_heading(groups, settings, prefer, limit, 0.02, 0.05)
+    return found if found is not None else _clear_heading(groups, settings, prefer, limit, 0.0, 0.0)
+
+
+def _clear_heading(groups, settings, prefer, limit, beside, ahead):
+    step = math.radians(2)
+    count = int(limit / step)
+    angles = np.arange(-count, count + 1) * step
+    half = settings['footprint_half_width_m'] + settings['margin_m'] + beside
+    front = settings['footprint_front_m']
+    stop = front + settings['front_stop_m'] + ahead
+    free = np.ones(len(angles), dtype=bool)
+    for points, min_points in groups:
+        xy = np.asarray(points, dtype=float).reshape(-1, 2)
+        cos, sin = np.cos(angles)[:, None], np.sin(angles)[:, None]
+        x = cos * xy[:, 0] + sin * xy[:, 1]
+        y = -sin * xy[:, 0] + cos * xy[:, 1]
+        free &= ((x > front) & (x <= stop) & (np.abs(y) <= half)).sum(axis=1) < min_points
+    if not free.any():
+        return None
+    cost = np.abs(angles) + np.where(angles * prefer < 0, math.radians(20), 0.0)
+    best = int(np.argmin(np.where(free, cost, np.inf)))
+    if best == count:
+        return 0.0
+    side = 1 if angles[best] > 0 else -1
+    room = 0
+    while room < 8 and 0 <= best + side * (room + 1) < len(angles) and free[best + side * (room + 1)]:
+        room += 1
+    return float(angles[best] + side * (room // 2) * step)
 
 
 def apply(desired, directions):
