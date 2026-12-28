@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 
+import numpy as np
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 from starlette.concurrency import run_in_threadpool
 
@@ -9,6 +11,7 @@ from backend.features.lidar_slam.drawn_path import PathError
 from backend.features.lidar_slam.navigation import NavigationError
 from backend.features.lidar_slam.schemas import (
     LidarGateRequest,
+    LidarLowObstaclesRequest,
     LidarMapSaveAsRequest,
     LidarMapSaveRequest,
     LidarModeRequest,
@@ -96,32 +99,34 @@ def save_lidar_map(request: Request, payload: LidarMapSaveRequest):
 
 @router.get('/api/robot/lidar/maps/{name}')
 def get_lidar_map(request: Request, name: str):
-    import base64
     try:
         detail = ros2_lidar(request).map_detail(name)
     except Ros2LidarError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
-    pixels = detail.pop('pixels')
-    return dict(detail, pixels=base64.b64encode(pixels.tobytes()).decode('ascii'))
+    images = {'pixels': detail.pop('pixels'),
+              'low_obstacles': np.where(detail.pop('low_obstacles'), 0, 254).astype(np.uint8)}
+    return dict(detail, **{key: base64.b64encode(image.tobytes()).decode('ascii') for key, image in images.items()})
+
+
+def map_image(text, detail):
+    """Pixels sent by the map editor for the map `detail`; ValueError when they are damaged."""
+    raw = base64.b64decode(text, validate=True)
+    if len(raw) != detail['width'] * detail['height']:
+        raise Ros2LidarError('The edited map has a different size from %s.' % detail['name'])
+    return np.frombuffer(raw, dtype=np.uint8).reshape(detail['height'], detail['width'])
 
 
 @router.post('/api/robot/lidar/maps/{name}/save-as')
 def save_lidar_map_as(request: Request, name: str, payload: LidarMapSaveAsRequest):
     # Map files only: no robot command. The source map is never changed.
-    import base64
-    import binascii
-
-    import numpy as np
     service = ros2_lidar(request)
     try:
         detail = service.map_detail(name)
-        raw = base64.b64decode(payload.pixels, validate=True)
-        if len(raw) != detail['width'] * detail['height']:
-            raise Ros2LidarError('The edited map has a different size from %s.' % name)
-        pixels = np.frombuffer(raw, dtype=np.uint8).reshape(detail['height'], detail['width'])
+        pixels = map_image(payload.pixels, detail)
+        low = None if payload.low_obstacles is None else map_image(payload.low_obstacles, detail) < 128
         zones = None if payload.zones is None else [zone.dict() for zone in payload.zones]
-        return service.save_map_as(name, payload.new_name, pixels, zones)
-    except (binascii.Error, ValueError) as exc:
+        return service.save_map_as(name, payload.new_name, pixels, zones, low)
+    except ValueError as exc:
         raise HTTPException(status_code=422, detail='Invalid map pixels: %s' % exc) from exc
     except Ros2LidarError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
@@ -135,12 +140,28 @@ def set_lidar_map_zones(request: Request, name: str, payload: LidarZonesRequest)
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
+@router.put('/api/robot/lidar/maps/{name}/low-obstacles')
+def set_lidar_map_low_obstacles(request: Request, name: str, payload: LidarLowObstaclesRequest):
+    service = ros2_lidar(request)
+    try:
+        return service.set_low_obstacles(name, map_image(payload.low_obstacles, service.map_detail(name)) < 128)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail='Invalid low obstacles: %s' % exc) from exc
+    except Ros2LidarError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
 @router.delete('/api/robot/lidar/maps/{name}')
 def delete_lidar_map(request: Request, name: str):
     try:
         return ros2_lidar(request).delete_map(name)
     except Ros2LidarError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@router.get('/api/robot/lidar/low-obstacles')
+def lidar_low_obstacles(request: Request):
+    return ros2_lidar(request).low_obstacle_points()
 
 
 @router.get('/api/robot/lidar/map.png')

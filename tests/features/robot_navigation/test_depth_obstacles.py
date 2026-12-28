@@ -81,6 +81,28 @@ class CalibrationTests(unittest.TestCase):
             self.assertIsNone(depth.validate_mount(bad))
 
 
+class FloorAheadTests(unittest.TestCase):
+    LANE = {'half_width': 0.35, 'front': 0.2, 'stop': 0.7}
+
+    def share(self, image, mounted):
+        nearest = depth.describe(mounted, K, HEIGHT)['floor_visible_from_m']
+        return depth.floor_share(seen(image, mounted)[1], nearest, self.LANE)
+
+    def test_clear_floor_is_seen_at_both_camera_tilts(self):
+        for camera in ({'pitch': 45, 'height': 1.16}, {'pitch': 30}):
+            self.assertGreater(self.share(render(noise=0.003, **camera), mount(**camera)), 0.95)
+
+    def test_no_depth_or_a_hole_in_the_lane_is_not_free_floor(self):
+        camera = {'pitch': 45, 'height': 1.16}
+        image, mounted = render(noise=0.003, **camera), mount(**camera)
+        self.assertEqual(self.share(np.zeros_like(image), mounted), 0.0)
+        half = image.copy()
+        half[:, WIDTH // 2:] = 0                 # shiny floor on the right
+        self.assertLess(self.share(half, mounted), depth.MIN_FLOOR_SHARE)
+        self.assertLess(self.share(np.where(image > 0, image * 1.15, 0), mounted), depth.MIN_FLOOR_SHARE)
+        self.assertEqual(depth.floor_share(np.empty((0, 2)), None, self.LANE), 0.0)
+
+
 class ObstacleTests(unittest.TestCase):
     def test_clear_noisy_floor_has_no_obstacle_cells(self):
         obstacle, floor = seen(render(noise=0.004), mount())

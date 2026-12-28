@@ -27,7 +27,7 @@ default 42, localhost only). The Unitree backend process does not import
 | `worker` | Start lidar | [features/lidar_slam/worker.py](features/lidar_slam/worker.py): `/scan` → `/scan_filtered` (self-filter), scan/pose/map/plan/cmd_vel to `/dev/shm`, requests from the backend |
 | `slam` | Start mapping | [mapping.launch.py](features/lidar_slam/launch/mapping.launch.py): `slam_toolbox` online async (`map → odom`, `/map`) |
 | `slam` | Load map | [navigation.launch.py](features/lidar_slam/launch/navigation.launch.py): `map_server` (clean map, `/map`) + `amcl` (`map → odom`), `nav_map_server` (map with keep-out zones, `/nav_map`, read by the global costmap), `controller_server` (Regulated Pure Pursuit), `planner_server` (NavFn), `recoveries_server` (Wait only), `bt_navigator`, lifecycle managers |
-| `depth` | Load map | [depth_worker.py](features/robot_navigation/depth_worker.py): aligned D415 depth → `/depth_scan` for the costmaps, obstacles and picture to `/dev/shm` |
+| `depth` | Start mapping, Load map | [depth_worker.py](features/robot_navigation/depth_worker.py): aligned D415 depth → `/depth_scan` for the costmaps, obstacles and picture to `/dev/shm`; while mapping also the recorded low obstacles |
 
 **Odometry.** rf2o's heading lags in a fast turn and it reports a movement that did
 not happen: in the trace of 2026-12-28 the map pose moved about 0.6 m while the
@@ -93,10 +93,14 @@ buttons and Teleoperation do not pass through the gate.
   right. Turning stays allowed. The gate can only reduce or zero a component.
   A larger or reversed result, or an exception, ends the stream with a zero
   command.
-- The default distances are front 0.5 m, rear 0.4 m and side 0.3 m, with a
+- The default distances are front 0.2 m for the lidar and 0.5 m for the D415,
+  rear 0.4 m and side 0.3 m, with a
   0.05 m margin and a 0.40 × 0.60 m footprint. They can be changed on the page
   and are kept until the backend restarts.
 
+- **Slow near an obstacle.** With an obstacle within 0.5 m in the front corridor
+  the robot drives at 0.2 m/s at most, because it goes on for about 0.7 s after a
+  stop: an estimated 7-14 cm at 0.2 m/s, 15-28 cm at 0.4 m/s.
 - **Keep-out zones** (see below) are checked in the same gate, while navigating
   on a map that has them, even with the lidar corridors disabled. Without a
   map pose younger than 1 s, `vx`/`vy` are zeroed.
@@ -107,7 +111,7 @@ D415 covers them ahead of the robot only. Keep the remote stop ready.
 
 ## D415 obstacles
 
-The D415 sits on the head and looks ahead and down. While a map is loaded,
+The D415 sits on the head and looks ahead and down. While mapping or with a map loaded,
 [depth_worker.py](features/robot_navigation/depth_worker.py) processes the newest
 aligned depth image at 10 Hz ([depth_obstacles.py](features/robot_navigation/depth_obstacles.py)):
 
@@ -126,7 +130,14 @@ The page shows the RGB and the depth picture with the front corridor of the gate
 red obstacles are in it and can stop the robot, yellow ones are beside it and are
 only planned around; the white line is the stop distance.
 
-The Hub gate applies the same corridors and stop distances to these obstacles. It
+**Free floor ahead.** Driving ahead also needs floor in at least 70% of the 5 cm
+cells of the front corridor, from the nearest floor in the picture to the stop
+line (at least 20 cm). After three frames in a row without it (0.3 s) the page shows "no free
+floor ahead" and the robot can only turn. This also stops it at steps down, and at
+shiny or black floor without depth.
+
+The Hub gate applies the same corridors to these obstacles, with a front stop of its
+own (0.5 m), because closer low obstacles are below the picture. It
 sends a zero command when the depth is older than 0.6 s, the floor is not
 calibrated, or there is no odometry. When less than 10% of the picture has depth
 (covered, or against a wall) only turning is allowed.
@@ -142,6 +153,35 @@ than 3 m, too late for low obstacles.
 surfaces, steps down, objects lower than about 10-15 cm, and new obstacles that
 appear closer than the visible floor.
 
+## Low obstacles in the map
+
+A saved map has two layers. The lidar makes the walls (`NAME.pgm`). While it does,
+the D415 records tables, chairs and boxes below the lidar plane, saved beside it as
+`NAME.low.pgm` (same size, 0 = obstacle). Logic:
+[low_obstacles.py](features/robot_navigation/low_obstacles.py).
+
+- **Recording** starts with **Start mapping** and needs the D415 (RGB + Depth) and a
+  calibrated floor. Without them mapping goes on with the lidar alone, and the page
+  says that low obstacles are not recorded. Frames count only within 2.5 m, with the floor in
+  the picture and when the robot turns slower than 0.5 rad/s.
+- **Seen several times.** Each frame adds 1 to a 5 cm cell with an obstacle and takes
+  1 from a cell with floor. A cell is kept from 8 points on, seen over at least
+  1.5 s. People walking past are mostly left out; a person who stood still stays until
+  the camera sees that floor again.
+- **Save map** stores both layers. Cells within 20 cm of a lidar wall are dropped, so
+  walls do not get thicker. Saving again under the same name replaces both layers.
+- **Use.** Load map paints the layer as wall in the planner copy (`/nav_map`), and
+  drawn paths are checked against it. A goal on a recorded obstacle is refused.
+  amcl and Auto localize keep the walls only, because the lidar cannot see low obstacles.
+  The Hub gate does not use the layer; it stops for what the sensors see now.
+- **Moved furniture.** A recorded obstacle stays in the planner map even when the
+  camera sees it is gone. Erase it with **Erase low obstacle** in the map editor and
+  save (`PUT /maps/{name}/low-obstacles`); on the active map this applies at once.
+- **Accuracy.** Positions are placed with the SLAM pose of the moment. If slam_toolbox
+  corrects the map later (loop closure), cells recorded before do not move with it;
+  walk past them again: floor seen at the old place removes them. Expect errors of
+  10-15 cm, so a narrow gap can look closed. The limits of the D415 above apply.
+
 ## Map editor and keep-out zones
 
 The **Map editor & keep-out zones** panel on the Lidar page opens a saved map
@@ -150,7 +190,7 @@ The **Map editor & keep-out zones** panel on the Lidar page opens a saved map
 - **Cleanup.** Brushes paint cells free (remove ghost rays and people), wall
   (close gaps and doorways) or unknown, with undo. The result is saved only as
   a **new** map (`POST /maps/{name}/save-as`). An existing name is refused and
-  the source map is never changed. The zones are copied with it.
+  the source map is never changed. Low obstacles and zones are copied with it.
 - **Keep-out zones** are axis-aligned rectangles in the map frame, stored next
   to the map as `NAME.zones.json` (`PUT /maps/{name}/zones`, at most 50, each
   at least 5 cm per side). Logic: [features/lidar_slam/keepout.py](features/lidar_slam/keepout.py).
@@ -168,7 +208,7 @@ The **Map editor & keep-out zones** panel on the Lidar page opens a saved map
   - Goals whose footprint touches a zone are refused.
   - Zones are only as good as the pose: localize before relying on them.
     They do not apply in Off or Mapping mode, where there is no map pose.
-- **Delete** removes a map, its image and its zones. The map in use for
+- **Delete** removes a map, its image, its low obstacles and its zones. The map in use for
   navigation cannot be deleted.
 
 ## Navigation session
@@ -261,8 +301,9 @@ goal heading and turning back to the goal point (+0.9/-0.9 rad/s). Keep
    use `0` if it points forward and `3.14159` if it points backwards. With nothing near the robot, every
    direction should read CLEAR. Otherwise enlarge `R1_LIDAR_SELF_BOX` and the
    gate footprint.
-2. **Start mapping**, then walk the robot slowly through the area with the
-   Console or the remote. Then enter a name and press **Save map**.
+2. Start the D415 on **Robot Navigation**, then **Start mapping** and, the first time,
+   **Calibrate floor** there. Walk the robot slowly through the area with the
+   Console or the remote, also towards the furniture from about 2.5 m. Then enter a name and press **Save map**.
 3. On **Robot Navigation**, start the D415 and press **Load map**. The first time,
    press **Calibrate floor**. amcl starts at the map origin, which is where mapping
    began, facing the same way. The backend then localizes once on its own:
@@ -348,6 +389,7 @@ python3 -m unittest discover -s tests -p test_scan_matching.py
 python3 -m unittest discover -s tests -p test_imu_odometry.py
 python3 -m unittest discover -s tests -p test_depth_obstacles.py
 python3 -m unittest discover -s tests -p test_depth_monitor.py
+python3 -m unittest discover -s tests -p test_low_obstacles.py
 ```
 
 These tests use files and mocks only, with no ROS and no robot motion. A

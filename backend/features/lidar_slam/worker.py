@@ -12,7 +12,8 @@ never in the Unitree backend process. It never sends robot commands.
   map.png / map.json        newest /map at most once per second
   nav.json                  NavigateToPose state, plan and /cmd_vel
   requests/ -> acks/        goal, cancel, initial pose, save map, reload the
-                            planner map (keep-out zones) in nav_map_server
+                            planner map (keep-out zones, low obstacles)
+                            in nav_map_server
 
 The backend decides, with its own gates, whether /cmd_vel reaches the robot.
 """
@@ -44,7 +45,7 @@ from tf2_ros.transform_listener import TransformListener
 
 from backend.features.lidar_slam.imu_odometry import ImuOdometry
 from backend.features.lidar_slam.path_follower import PathFollower
-from backend.features.robot_navigation import detour
+from backend.features.robot_navigation import detour, low_obstacles
 from backend.features.robot_navigation.depth_obstacles import transform
 
 SENSOR_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST)
@@ -146,7 +147,7 @@ class LidarBridge(Node):
         self.path_poses = []
         self.path_planned = []          # True for poses of a detour
         self.path_changed = False
-        self.occupied = None            # walls of /map as a boolean grid
+        self.occupied = None            # walls of /map and recorded low obstacles as a boolean grid
         self.scan_points = (0.0, np.empty((0, 2)))
         self.next_detour = 0.0
         self.planning = None            # time of the open planner request
@@ -235,7 +236,16 @@ class LidarBridge(Node):
     def on_map(self, grid):
         self.grid = grid
         self.grid_pending = True
-        self.occupied = np.asarray(grid.data, dtype=np.int8).reshape(grid.info.height, grid.info.width) >= 65
+        self.find_known()
+
+    def find_known(self):
+        grid = self.grid
+        shape = (grid.info.height, grid.info.width)
+        self.occupied = np.asarray(grid.data, dtype=np.int8).reshape(shape) >= 65
+        try:                           # written by the backend for the map in use
+            self.occupied |= np.flipud(low_obstacles.read_layer(self.directory / 'low.pgm', shape))
+        except (OSError, ValueError) as exc:
+            self.get_logger().error('Low obstacles are unreadable: %s' % exc)
 
     def on_cmd_vel(self, twist):
         self.nav['cmd_vel'] = {'vx': twist.linear.x, 'vy': twist.linear.y, 'wz': twist.angular.z,
@@ -256,7 +266,7 @@ class LidarBridge(Node):
         if result != LoadMap.Response.RESULT_SUCCESS:
             self.get_logger().error('Planner map reload failed (result %d).' % result)
         else:
-            self.get_logger().info('Planner map reloaded with the new keep-out zones.')
+            self.get_logger().info('Planner map reloaded.')
 
     def write_nav(self):
         atomic_json(self.directory / 'nav.json', dict(self.nav, updated_at=time.monotonic()))
@@ -348,7 +358,7 @@ class LidarBridge(Node):
             self.follower.submit()
 
     def new_obstacles(self, now, robot):
-        """Lidar and D415 points near the robot (map frame) that are not mapped walls."""
+        """Lidar and D415 points near the robot (map frame) that are neither mapped walls nor recorded low obstacles."""
         found = []
         at, points = self.scan_points
         if now - at <= OBSTACLE_MAX_AGE_S:
@@ -558,6 +568,8 @@ class LidarBridge(Node):
         if kind == 'reload_nav_map':
             if not self.nav_map_loader.service_is_ready():
                 raise RuntimeError('Nav2 map server is not ready yet.')
+            if self.grid is not None:
+                self.find_known()
             load = LoadMap.Request()
             load.map_url = str(request['path'])
             future = self.nav_map_loader.call_async(load)

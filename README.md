@@ -40,7 +40,8 @@ Leaving or hiding the page stops the robot.
 
 The **Lidar & SLAM** page uses an RPLIDAR A2M12 on ROS2 Foxy: a lidar safety
 gate for autonomous movement, SLAM (slam_toolbox with laser odometry from
-rf2o) and the map editor. See [LIDAR_ROS2.md](backend/LIDAR_ROS2.md).
+rf2o) and the map editor. While mapping, the D415 also records low obstacles such
+as tables and chairs; they are saved with the map for path planning only. See [LIDAR_ROS2.md](backend/LIDAR_ROS2.md).
 
 See the [ROS2 setup and topic reference](backend/ROS2.md) for camera
 configuration, including Foxy on Jetson Orin Nano with JetPack 5 and

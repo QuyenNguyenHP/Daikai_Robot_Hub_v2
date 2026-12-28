@@ -16,10 +16,12 @@ POST /api/robot/led set_robot_led
 POST /api/robot/lidar/auto-localize auto_localize_lidar
 POST /api/robot/lidar/gate set_lidar_gate
 POST /api/robot/lidar/initial-pose set_lidar_initial_pose
+GET /api/robot/lidar/low-obstacles lidar_low_obstacles
 GET /api/robot/lidar/map.png lidar_map_png
 POST /api/robot/lidar/maps/save save_lidar_map
 DELETE /api/robot/lidar/maps/{name} delete_lidar_map
 GET /api/robot/lidar/maps/{name} get_lidar_map
+PUT /api/robot/lidar/maps/{name}/low-obstacles set_lidar_map_low_obstacles
 POST /api/robot/lidar/maps/{name}/save-as save_lidar_map_as
 PUT /api/robot/lidar/maps/{name}/zones set_lidar_map_zones
 POST /api/robot/lidar/mode set_lidar_mode

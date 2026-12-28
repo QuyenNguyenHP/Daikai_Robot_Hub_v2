@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 const LOCAL_VIEW_M = 8
+export const LOW_OBSTACLE_COLOR = '#8e5cf0'
 const DRAG_PX = 8       // shorter drags count as a click
 
 function transformPoint(pose, [x, y]) {
@@ -9,7 +10,7 @@ function transformPoint(pose, [x, y]) {
   return [pose.x + c * x - s * y, pose.y + s * x + c * y]
 }
 
-export function LidarCanvas({ status, mapImage, tool, pendingGoal, drawnPath, onPick }) {
+export function LidarCanvas({ status, mapImage, lowObstacles, tool, pendingGoal, drawnPath, onPick }) {
   const canvasRef = useRef(null)
   const dragRef = useRef(null)
   const viewRef = useRef(null)
@@ -44,6 +45,13 @@ export function LidarCanvas({ status, mapImage, tool, pendingGoal, drawnPath, on
       toCanvas = ([x, y]) => [ox + (x - map.origin_x) * scale, oy + (mh - (y - map.origin_y)) * scale]
       ctx.imageSmoothingEnabled = false
       ctx.drawImage(mapImage, ox, oy, mw * scale, mh * scale)
+      // Low obstacles recorded by the D415, one square per map cell.
+      ctx.fillStyle = LOW_OBSTACLE_COLOR
+      const size = Math.max(2, map.resolution * scale)
+      lowObstacles?.forEach((p) => {
+        const [cx, cy] = toCanvas(p)
+        ctx.fillRect(cx - size / 2, cy - size / 2, size, size)
+      })
       viewRef.current = { fromCanvas: (cx, cy) => [map.origin_x + (cx - ox) / scale, map.origin_y + mh - (cy - oy) / scale] }
     } else {
       scale = Math.min(width, height) / LOCAL_VIEW_M
@@ -184,7 +192,7 @@ export function LidarCanvas({ status, mapImage, tool, pendingGoal, drawnPath, on
     }
     if (haveMap && picked) arrow(picked.x, picked.y, picked.yaw, picked.kind === 'pose' ? '#c792ea' : '#ffb547', 36)
     if (robot) arrow(robot.x, robot.y, robot.yaw, '#4fc3f7', 18)
-  }, [status, mapImage, haveMap, map, pose, pendingGoal, drawnPath, preview])
+  }, [status, mapImage, lowObstacles, haveMap, map, pose, pendingGoal, drawnPath, preview])
 
   const point = (event) => {
     const view = viewRef.current

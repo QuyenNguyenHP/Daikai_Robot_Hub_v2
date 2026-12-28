@@ -99,7 +99,7 @@ def build(start, points, yaw, pixels, resolution, origin_x, origin_y, clearance)
     """Path from `start` through `points`, ending at heading `yaw` (None: as it arrives).
 
     Returns {'poses': [[x, y, yaw]], 'length_m', 'sharp_corners': [[x, y, degrees]]}.
-    `pixels` must already contain the keep-out zones as walls.
+    `pixels` must already contain the recorded low obstacles and keep-out zones as walls.
     """
     if not points or len(points) > MAX_POINTS:
         raise PathError('A path needs 1 to %d points.' % MAX_POINTS)
@@ -145,14 +145,14 @@ def build(start, points, yaw, pixels, resolution, origin_x, origin_y, clearance)
 
     values, walls = field.look(samples)
     if values[0] == OCCUPIED:
-        raise PathError('The robot pose is inside a wall or keep-out zone; localize first.', samples[0])
+        raise PathError('The robot pose is inside a wall, recorded obstacle or keep-out zone; localize first.', samples[0])
     needed = np.full(len(samples), clearance)
     needed[along <= START_RELAX_M] = min(clearance, max(0.0, walls[0] - resolution))
     for bad, message in (
-            (values == OCCUPIED, 'The path crosses a wall or keep-out zone.'),
+            (values == OCCUPIED, 'The path crosses a wall, recorded obstacle or keep-out zone.'),
             # Unmapped specks right where the robot already stands are not an obstacle.
             ((values != FREE) & (along > MERGE_M), 'The path crosses an area that was not mapped.'),
-            (walls < needed, 'The path passes closer than %.2f m to a wall or keep-out zone.' % clearance)):
+            (walls < needed, 'The path passes closer than %.2f m to a wall, recorded obstacle or keep-out zone.' % clearance)):
         if bad.any():
             raise PathError(message, samples[int(np.argmax(bad))])
 

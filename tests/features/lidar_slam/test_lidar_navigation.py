@@ -33,7 +33,7 @@ def wall(x_from, x_to, y, step=0.01):
 
 class GateTests(unittest.TestCase):
     def test_obstacle_ahead_blocks_forward_only(self):
-        points = [(0.20 + 0.4, y / 100) for y in range(-10, 11)]   # 0.4 m beyond the footprint
+        points = [(0.20 + 0.15, y / 100) for y in range(-10, 11)]   # 0.15 m beyond the footprint
         directions = lidar_gate.evaluate(points, SETTINGS)
         self.assertTrue(directions['front']['blocked'])
         self.assertFalse(directions['rear']['blocked'])
@@ -95,14 +95,15 @@ class ServiceGateTests(unittest.TestCase):
         self.assertEqual(self.service_with_scan(clear).autonomous_gate((0.3, 0.0, 0.4)), (0.3, 0.0, 0.4))
 
     def test_armed_gate_blocks_forward_into_obstacle(self):
-        service = self.service_with_scan([(0.6, y / 100) for y in range(-5, 6)])
+        service = self.service_with_scan([(0.35, y / 100) for y in range(-5, 6)])
         self.assertEqual(service.autonomous_gate((0.3, 0.0, 0.4)), (0.0, 0.0, 0.4))
         self.assertEqual(service.status()['gate']['last']['blocked'], ['front'])
 
     def navigating(self, **frame):
         service = self.service_with_scan([(3.0, 0.0)])
         service._mode = 'navigation'
-        payload = {'captured_at': time.monotonic(), 'calibrated': True, 'pose_ok': True, 'blind': False, 'points': []}
+        payload = {'captured_at': time.monotonic(), 'calibrated': True, 'pose_ok': True, 'blind': False, 'points': [],
+                   'floor_ahead': {'share': 1.0, 'clear': True}}
         payload.update(frame)
         (Path(service._directory.name) / 'depth.json').write_text(json.dumps(payload))
         return service
@@ -115,6 +116,24 @@ class ServiceGateTests(unittest.TestCase):
         clear = self.navigating(points=[[2.0, 0.0], [2.0, 0.05]])
         self.assertEqual(clear.autonomous_gate((0.3, 0.0, 0.4)), (0.3, 0.0, 0.4))
         self.assertFalse(clear.front_blocked())
+
+    def test_driving_ahead_needs_free_floor_but_turning_does_not(self):
+        for floor in ({'share': 0.3, 'clear': False}, None, {}):
+            service = self.navigating(floor_ahead=floor)
+            self.assertEqual(service.autonomous_gate((0.3, 0.0, 0.4)), (0.0, 0.0, 0.4))
+            self.assertEqual(service.last_gate()['blocked'], ['D415 sees no free floor ahead'])
+            self.assertTrue(service.front_blocked())
+            self.assertEqual(service.front_problem(), 'D415 sees no free floor ahead')
+            self.assertEqual(service.autonomous_gate((-0.2, 0.0, 0.0)), (-0.2, 0.0, 0.0))
+
+    def test_lidar_stops_at_20_cm_and_slows_down_within_50_cm(self):
+        def ahead(distance):
+            service = self.service_with_scan([(0.20 + distance, y / 100) for y in range(-5, 6)])
+            return service.autonomous_gate((0.4, 0.0, 0.3))
+        self.assertEqual(ahead(0.19), (0.0, 0.0, 0.3))
+        self.assertEqual(ahead(0.25), (0.2, 0.0, 0.3))
+        self.assertEqual(ahead(0.49), (0.2, 0.0, 0.3))
+        self.assertEqual(ahead(0.55), (0.4, 0.0, 0.3))
 
     def test_unusable_depth_stops_navigation(self):
         for frame in ({'captured_at': time.monotonic() - 2}, {'captured_at': 0}, {'calibrated': False},
@@ -402,7 +421,7 @@ class NavigationTests(unittest.TestCase):
         lidar.navigation_active.return_value = True
         lidar.imu_heading.return_value = None
         lidar.clear_heading.return_value = None
-        lidar.front_obstacle.return_value = {'source': 'D415', 'distance_m': 0.42}
+        lidar.front_problem.return_value = 'D415 sees an obstacle 0.42 m ahead'
         return lidar
 
     def test_start_requires_navigation_fresh_scan_gate_and_pose(self):
@@ -573,7 +592,7 @@ class NavigationTests(unittest.TestCase):
 
     def test_clear_heading_finds_the_free_side_of_a_narrow_passage(self):
         def free(points, prefer=0.0):
-            return lidar_gate.clear_heading([(points, 2)], SETTINGS, prefer)
+            return lidar_gate.clear_heading([(points, lidar_gate.for_depth(SETTINGS, 2))], prefer)
         left = [(0.55 + i * 0.05, 0.25 + j * 0.05) for i in range(4) for j in range(4)]
         self.assertLess(free(left), 0)                                  # as on 2026-12-28: turn right
         self.assertGreater(free([(x, -y) for x, y in left]), 0)
@@ -613,9 +632,9 @@ class NavigationTests(unittest.TestCase):
     ]
 
     def test_recorded_narrow_passage_has_a_free_heading(self):
-        settings = dict(SETTINGS, min_points=2)
+        settings = lidar_gate.for_depth(SETTINGS, 2)
         self.assertTrue(lidar_gate.evaluate(self.PASSAGE, settings)['front']['blocked'])
-        angle = lidar_gate.clear_heading([(self.PASSAGE, 2)], settings, -0.37)
+        angle = lidar_gate.clear_heading([(self.PASSAGE, settings)], -0.37)
         self.assertAlmostEqual(math.degrees(angle), -12, delta=4)
         turned = [(math.cos(angle) * x + math.sin(angle) * y, -math.sin(angle) * x + math.cos(angle) * y)
                   for x, y in self.PASSAGE]

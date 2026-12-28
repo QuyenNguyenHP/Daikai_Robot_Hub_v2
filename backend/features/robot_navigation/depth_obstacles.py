@@ -25,6 +25,7 @@ HEIGHT_PER_METRE = 0.015
 MAX_HEIGHT = 1.50          # above the robot's head it passes underneath
 FLOOR_BAND = 0.05
 CELL_M = 0.05
+CELL_KEY = 1 << 24         # more cells than a map is wide
 CELL_POINTS = 4            # fewer points in a cell are treated as depth noise
 FLOOR_POINTS = 4
 MEMORY_S = 15.0
@@ -34,6 +35,10 @@ MAX_MEMORY_TURN = 0.5      # rad/s
 MIN_VALID_RATIO = 0.10     # below this the camera is covered or against a wall
 MAX_TILT_CORRECTION = math.radians(6)
 MAX_HEIGHT_CORRECTION = 0.08
+# Driving ahead needs floor in this share of the cells of the front corridor.
+MIN_FLOOR_SHARE = 0.7
+FLOOR_EDGE_M = 0.05        # the edge of the picture moves while the robot sways
+FLOOR_BAND_M = 0.20        # shortest stretch that is checked
 SCAN_BINS = 720
 FIRST_BIN = -math.pi
 
@@ -187,12 +192,34 @@ def lane_marks(base, obstacle, floor, lane):
             'stop': inside & floor & (np.abs(x - lane['stop']) < 0.015)}
 
 
+def floor_share(floor_xy, nearest, lane):
+    """Share of the front corridor where the camera sees floor, 0 to 1.
+
+    Checked from the nearest visible floor (`nearest`, None without any) to the
+    stop line, at least over FLOOR_BAND_M.
+    """
+    if nearest is None:
+        return 0.0
+    start = max(lane['front'], nearest) + FLOOR_EDGE_M
+    rows = int(math.ceil(max(lane['stop'] - start, FLOOR_BAND_M) / CELL_M - 1e-6))
+    columns = max(1, int(round(2 * lane['half_width'] / CELL_M)))
+    xy = np.asarray(floor_xy, dtype=float).reshape(-1, 2)
+    row = np.floor((xy[:, 0] - start) / CELL_M).astype(int)
+    column = np.floor((xy[:, 1] + lane['half_width']) / CELL_M).astype(int)
+    inside = (row >= 0) & (row < rows) & (column >= 0) & (column < columns)
+    count = np.bincount(row[inside] * columns + column[inside], minlength=rows * columns)
+    return float(np.mean(count >= FLOOR_POINTS))
+
+
 def cells(xy, minimum):
     """Integer grid cells holding at least `minimum` points."""
     if not len(xy):
         return np.empty((0, 2), dtype=np.int64)
-    found, count = np.unique(np.floor(xy / CELL_M).astype(np.int64), axis=0, return_counts=True)
-    return found[count >= minimum]
+    index = np.floor(xy / CELL_M).astype(np.int64)
+    # One number per cell: np.unique(axis=0) takes several times longer.
+    found, count = np.unique(index[:, 0] * CELL_KEY + index[:, 1] + CELL_KEY // 2, return_counts=True)
+    found = found[count >= minimum]
+    return np.stack((found // CELL_KEY, found % CELL_KEY - CELL_KEY // 2), axis=1)
 
 
 def transform(xy, pose):

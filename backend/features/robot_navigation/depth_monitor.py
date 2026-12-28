@@ -15,6 +15,7 @@ from backend.features.robot_navigation import depth_obstacles
 MAX_AGE_S = 0.6
 # The worker already dropped depth noise, so two 5 cm cells are an obstacle.
 MIN_CELLS = 2
+NO_FLOOR = 'D415 sees no free floor ahead'
 
 
 class DepthMonitor:
@@ -49,7 +50,7 @@ class DepthMonitor:
         tmp = path.with_name('.depth_lane.json.tmp')
         tmp.write_text(json.dumps({
             'half_width': settings['footprint_half_width_m'] + settings['margin_m'],
-            'front': settings['footprint_front_m'], 'stop': settings['footprint_front_m'] + settings['front_stop_m']}))
+            'front': settings['footprint_front_m'], 'stop': settings['footprint_front_m'] + settings['depth_front_stop_m']}))
         os.replace(str(tmp), str(path))
 
     def _apply(self, mount):
@@ -102,8 +103,11 @@ class DepthMonitor:
             reason = 'D415 has no robot odometry'
         directions = None
         if reason is None:
-            directions = lidar_gate.evaluate(points, dict(settings, min_points=MIN_CELLS))
+            directions = lidar_gate.evaluate(points, lidar_gate.for_depth(settings, MIN_CELLS))
         return {'ready': reason is None, 'reason': reason, 'age_s': None if age is None else round(age, 3),
+                # Missing information counts as no floor.
+                'floor_clear': (frame.get('floor_ahead') or {}).get('clear') is True,
+                'floor_share': (frame.get('floor_ahead') or {}).get('share'),
                 'blind': bool(frame.get('blind')), 'directions': directions}
 
     def status(self, settings, include_points=False):

@@ -6,6 +6,10 @@ travel direction has a corridor: the robot footprint plus a side margin,
 extending `stop` metres beyond the footprint edge. A direction is blocked when
 at least `min_points` points fall inside its corridor, so a single bad return
 cannot stop the robot, and an obstacle a few centimetres wide still can.
+The front stop is short for the lidar (front_stop_m) and longer for the D415
+(depth_front_stop_m), which loses sight of low obstacles close to the robot. With
+a point in the front corridor within SLOW_FRONT_M the robot drives at SLOW_SPEED,
+because it coasts for about 0.7 s after a stop.
 Points inside the footprint (the robot's own head, arms or body) are ignored.
 """
 import math
@@ -14,7 +18,8 @@ import numpy as np
 
 DEFAULT_SETTINGS = {
     'enabled': True,
-    'front_stop_m': 0.5,
+    'front_stop_m': 0.2,
+    'depth_front_stop_m': 0.5,
     'rear_stop_m': 0.4,
     'side_stop_m': 0.3,
     'margin_m': 0.05,
@@ -27,6 +32,7 @@ DEFAULT_SETTINGS = {
 
 LIMITS = {
     'front_stop_m': (0.2, 3.0),
+    'depth_front_stop_m': (0.3, 3.0),
     'rear_stop_m': (0.1, 3.0),
     'side_stop_m': (0.1, 2.0),
     'margin_m': (0.0, 0.5),
@@ -36,6 +42,9 @@ LIMITS = {
     'min_points': (1, 50),
     'max_age_s': (0.15, 1.0),
 }
+
+SLOW_FRONT_M = 0.5
+SLOW_SPEED = 0.2           # m/s; the R1 does not step below about 0.1 m/s
 
 DIRECTIONS = ('front', 'rear', 'left', 'right')
 
@@ -60,6 +69,11 @@ def validate_settings(values, current=None):
     return merged
 
 
+def for_depth(settings, min_points):
+    """The settings with the D415's own front stop and point count."""
+    return dict(settings, front_stop_m=settings['depth_front_stop_m'], min_points=min_points)
+
+
 def evaluate(points, settings):
     """Nearest distance beyond the footprint and blocked flag for each direction."""
     front = settings['footprint_front_m']
@@ -76,7 +90,7 @@ def evaluate(points, settings):
     result = {}
     for name, corridor in corridors.items():
         nearest = None
-        count = 0
+        count = near = 0
         for x, y in points:
             beyond, inside_width, stop = corridor(x, y)
             if not inside_width or beyond <= 0:
@@ -85,41 +99,45 @@ def evaluate(points, settings):
                 nearest = beyond
             if beyond <= stop:
                 count += 1
+            if beyond <= SLOW_FRONT_M:
+                near += 1
         result[name] = {
             'nearest_m': None if nearest is None else round(nearest, 3),
             'points': count,
             'blocked': count >= settings['min_points'],
         }
+        if name == 'front':
+            result[name]['slow'] = near >= settings['min_points']
     return result
 
 
-def clear_heading(groups, settings, prefer=0.0, limit=math.radians(60)):
+def clear_heading(groups, prefer=0.0, limit=math.radians(60)):
     """Smallest turn in place (rad, left positive) after which the front corridor is free.
 
-    `groups` are (points, min_points) per sensor. A turn away from the side
+    `groups` are (points, settings) per sensor. A turn away from the side
     `prefer` (the sign of the plan's bend) counts as 20 degrees longer. The turn
     goes a little into the free range, so a small error does not block it again.
     None when no heading within `limit` is free. In a narrow passage, where none
     has room to spare, the corridor of the gate itself is enough.
     """
-    found = _clear_heading(groups, settings, prefer, limit, 0.02, 0.05)
-    return found if found is not None else _clear_heading(groups, settings, prefer, limit, 0.0, 0.0)
+    found = _clear_heading(groups, prefer, limit, 0.02, 0.05)
+    return found if found is not None else _clear_heading(groups, prefer, limit, 0.0, 0.0)
 
 
-def _clear_heading(groups, settings, prefer, limit, beside, ahead):
+def _clear_heading(groups, prefer, limit, beside, ahead):
     step = math.radians(2)
     count = int(limit / step)
     angles = np.arange(-count, count + 1) * step
-    half = settings['footprint_half_width_m'] + settings['margin_m'] + beside
-    front = settings['footprint_front_m']
-    stop = front + settings['front_stop_m'] + ahead
     free = np.ones(len(angles), dtype=bool)
-    for points, min_points in groups:
+    for points, settings in groups:
+        half = settings['footprint_half_width_m'] + settings['margin_m'] + beside
+        front = settings['footprint_front_m']
+        stop = front + settings['front_stop_m'] + ahead
         xy = np.asarray(points, dtype=float).reshape(-1, 2)
         cos, sin = np.cos(angles)[:, None], np.sin(angles)[:, None]
         x = cos * xy[:, 0] + sin * xy[:, 1]
         y = -sin * xy[:, 0] + cos * xy[:, 1]
-        free &= ((x > front) & (x <= stop) & (np.abs(y) <= half)).sum(axis=1) < min_points
+        free &= ((x > front) & (x <= stop) & (np.abs(y) <= half)).sum(axis=1) < settings['min_points']
     if not free.any():
         return None
     cost = np.abs(angles) + np.where(angles * prefer < 0, math.radians(20), 0.0)
@@ -134,12 +152,16 @@ def _clear_heading(groups, settings, prefer, limit, beside, ahead):
 
 
 def apply(desired, directions):
-    """Zero velocity components heading into a blocked corridor; turning stays allowed."""
+    """Zero velocity components heading into a blocked corridor and slow down near a
+    front obstacle; turning stays allowed."""
     vx, vy, omega = desired
     reasons = []
     if vx > 0 and directions['front']['blocked']:
         vx = 0.0
         reasons.append('front')
+    elif vx > SLOW_SPEED and directions['front']['slow']:
+        vx = SLOW_SPEED
+        reasons.append('slow: obstacle within %.1f m' % SLOW_FRONT_M)
     elif vx < 0 and directions['rear']['blocked']:
         vx = 0.0
         reasons.append('rear')

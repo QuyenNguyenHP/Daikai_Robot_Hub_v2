@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { getLidarMapDetail, saveLidarMapAs, setLidarMapZones, deleteLidarMap } from '../../../shared/api/lidar.js'
+import { getLidarMapDetail, saveLidarMapAs, setLidarMapZones, setLidarMapLowObstacles, deleteLidarMap } from '../../../shared/api/lidar.js'
 
 // Saved-map values (nav2_map_server trinary): wall, unknown, free.
 const VALUES = { wall: 0, unknown: 205, free: 254 }
@@ -8,9 +8,11 @@ const TOOLS = [
   ['free', 'Erase (free)'],
   ['wall', 'Wall'],
   ['unknown', 'Unknown'],
+  ['low', 'Erase low obstacle'],
   ['zone', 'Keep-out zone'],
   ['remove-zone', 'Remove zone'],
 ]
+const LOW = [142, 92, 240]           // low obstacles recorded by the D415; 0 in their own layer
 const HISTORY = 20
 
 function decode(base64) {
@@ -26,6 +28,8 @@ function encode(bytes) {
   return btoa(text)
 }
 
+const countLow = (layer) => layer.reduce((sum, value) => sum + (value === 0 ? 1 : 0), 0)
+
 export function MapEditor({ maps, activeMap, initialMap, disabled }) {
   const [name, setName] = useState('')
   const [detail, setDetail] = useState(null)
@@ -34,6 +38,8 @@ export function MapEditor({ maps, activeMap, initialMap, disabled }) {
   const [brush, setBrush] = useState(3)
   const [zoom, setZoom] = useState(2)
   const [pixelsDirty, setPixelsDirty] = useState(false)
+  const [lowDirty, setLowDirty] = useState(false)
+  const [lowCount, setLowCount] = useState(0)
   const [zonesDirty, setZonesDirty] = useState(false)
   const [newName, setNewName] = useState('')
   const [busy, setBusy] = useState('')
@@ -44,6 +50,7 @@ export function MapEditor({ maps, activeMap, initialMap, disabled }) {
   const canvasRef = useRef(null)
   const wrapRef = useRef(null)
   const pixels = useRef(null)
+  const low = useRef(null)
   const image = useRef(null)          // offscreen canvas, one pixel per map cell
   const imageData = useRef(null)
   const history = useRef([])
@@ -60,7 +67,7 @@ export function MapEditor({ maps, activeMap, initialMap, disabled }) {
     for (let row = y0; row <= y1; row += 1) {
       for (let col = x0; col <= x1; col += 1) {
         const value = pixels.current[row * width + col]
-        const [r, g, b] = COLORS[value] || COLORS[205]
+        const [r, g, b] = low.current[row * width + col] === 0 ? LOW : COLORS[value] || COLORS[205]
         const i = (row * width + col) * 4
         data[i] = r; data[i + 1] = g; data[i + 2] = b; data[i + 3] = 255
       }
@@ -74,6 +81,9 @@ export function MapEditor({ maps, activeMap, initialMap, disabled }) {
     try {
       const next = await getLidarMapDetail(mapName)
       pixels.current = decode(next.pixels)
+      low.current = decode(next.low_obstacles)
+      setLowCount(countLow(low.current))
+      setLowDirty(false)
       const offscreen = document.createElement('canvas')
       offscreen.width = next.width
       offscreen.height = next.height
@@ -88,7 +98,7 @@ export function MapEditor({ maps, activeMap, initialMap, disabled }) {
       setNewName(`${mapName}_clean`.slice(0, 40))
       const room = (wrapRef.current?.clientWidth || 800) - 4
       setZoom(Math.max(0.25, Math.min(8, Math.floor((room / next.width) * 4) / 4)))
-      setDetail({ ...next, pixels: undefined })
+      setDetail({ ...next, pixels: undefined, low_obstacles: undefined })
     } catch (failure) { setError(failure.message); setDetail(null) } finally { setBusy('') }
   }, [])
 
@@ -131,22 +141,23 @@ export function MapEditor({ maps, activeMap, initialMap, disabled }) {
       wx: detail.origin_x + x * detail.resolution, wy: detail.origin_y + (detail.height - y) * detail.resolution }
   }
 
-  const remember = (withPixels) => {
-    history.current.push({ pixels: withPixels ? pixels.current.slice() : null, zones })
+  const remember = (layer) => {
+    history.current.push({ pixels: layer === 'pixels' ? pixels.current.slice() : null,
+      low: layer === 'low' ? low.current.slice() : null, zones })
     if (history.current.length > HISTORY) history.current.shift()
     setHistorySize(history.current.length)
   }
 
   const brushAt = (col, row) => {
     const { width, height } = detail
-    const value = VALUES[tool]
+    const [target, value] = tool === 'low' ? [low.current, 254] : [pixels.current, VALUES[tool]]
     const r = brush - 1
     const x0 = Math.max(0, col - r); const x1 = Math.min(width - 1, col + r)
     const y0 = Math.max(0, row - r); const y1 = Math.min(height - 1, row + r)
     if (x0 > x1 || y0 > y1) return
     for (let y = y0; y <= y1; y += 1) {
       for (let x = x0; x <= x1; x += 1) {
-        if ((x - col) ** 2 + (y - row) ** 2 <= r * r + r) pixels.current[y * width + x] = value
+        if ((x - col) ** 2 + (y - row) ** 2 <= r * r + r) target[y * width + x] = value
       }
     }
     paintCells(x0, y0, x1, y1)
@@ -166,7 +177,7 @@ export function MapEditor({ maps, activeMap, initialMap, disabled }) {
     if (tool === 'remove-zone') {
       const index = zones.findIndex((z) => at.wx >= z.x0 && at.wx <= z.x1 && at.wy >= z.y0 && at.wy <= z.y1)
       if (index >= 0) {
-        remember(false)
+        remember('zones')
         setZones(zones.filter((_, i) => i !== index))
         setZonesDirty(true)
       }
@@ -177,11 +188,14 @@ export function MapEditor({ maps, activeMap, initialMap, disabled }) {
       setDraft({ x0: at.wx, y0: at.wy, x1: at.wx, y1: at.wy })
       return
     }
-    remember(true)
-    pixelEdits.current += 1
+    remember(tool === 'low' ? 'low' : 'pixels')
     stroke.current = { last: at }
     brushAt(at.col, at.row)
-    setPixelsDirty(true)
+    if (tool === 'low') setLowDirty(true)
+    else {
+      pixelEdits.current += 1
+      setPixelsDirty(true)
+    }
     draw()
   }
 
@@ -205,7 +219,7 @@ export function MapEditor({ maps, activeMap, initialMap, disabled }) {
     if (tool === 'zone' && current && draft) {
       setDraft(null)
       if (draft.x1 - draft.x0 >= 0.1 && draft.y1 - draft.y0 >= 0.1) {
-        remember(false)
+        remember('zones')
         const round = (v) => Math.round(v * 1000) / 1000
         setZones([...zones, { x0: round(draft.x0), y0: round(draft.y0), x1: round(draft.x1), y1: round(draft.y1) }])
         setZonesDirty(true)
@@ -223,8 +237,15 @@ export function MapEditor({ maps, activeMap, initialMap, disabled }) {
       pixelEdits.current -= 1
       setPixelsDirty(pixelEdits.current > 0)
     }
-    setZones(last.zones)
-    setZonesDirty(true)
+    if (last.low) {
+      low.current = last.low
+      paintCells(0, 0, detail.width - 1, detail.height - 1)
+      setLowDirty(true)
+    }
+    if (last.zones !== zones) {
+      setZones(last.zones)
+      setZonesDirty(true)
+    }
     draw()
   }
 
@@ -242,9 +263,16 @@ export function MapEditor({ maps, activeMap, initialMap, disabled }) {
       : `Saved ${zones.length} keep-out zone(s) for ${name}. They apply when you navigate on this map.`))
   })
 
+  const saveLow = () => act('low', async () => {
+    const result = await setLidarMapLowObstacles(name, encode(low.current))
+    setLowDirty(false)
+    setLowCount(result.low_obstacle_cells)
+    setMessage(result.warning || `Saved the low obstacles of ${name} (${result.low_obstacle_cells} cells)${result.active ? '; Nav2 plans with them now' : ''}.`)
+  })
+
   const saveAs = () => act('save-as', async () => {
-    await saveLidarMapAs(name, newName, encode(pixels.current), zones)
-    setMessage(`Saved the cleaned map as ${newName} (with ${zones.length} zone(s)). Load it on the Robot Navigation page to use it.`)
+    await saveLidarMapAs(name, newName, encode(pixels.current), zones, encode(low.current))
+    setMessage(`Saved the cleaned map as ${newName} (with its low obstacles and ${zones.length} zone(s)). Load it on the Robot Navigation page to use it.`)
     setPixelsDirty(false)
     setZonesDirty(false)
     setName(newName)
@@ -252,7 +280,7 @@ export function MapEditor({ maps, activeMap, initialMap, disabled }) {
   })
 
   const remove = () => {
-    if (!window.confirm(`Delete map ${name} and its keep-out zones? This cannot be undone.`)) return
+    if (!window.confirm(`Delete map ${name} with its low obstacles and keep-out zones? This cannot be undone.`)) return
     void act('delete', async () => {
       await deleteLidarMap(name)
       setDetail(null)
@@ -268,7 +296,7 @@ export function MapEditor({ maps, activeMap, initialMap, disabled }) {
     <section className="panel lidar-panel lidar-editor">
       <div className="panel-heading">
         <div><p className="eyebrow">SAVED MAPS</p><h2>Map editor &amp; keep-out zones</h2></div>
-        {detail && <span className="status-pill">{detail.width}×{detail.height} · {detail.resolution} m</span>}
+        {detail && <span className="status-pill">{detail.width}×{detail.height} · {detail.resolution} m{lowCount ? ` · ${lowCount} low obstacle cells` : ''}</span>}
       </div>
       <div className="lidar-row">
         <select className="lidar-input" value={name} onChange={(e) => setName(e.target.value)} disabled={locked || !maps?.length}>
@@ -276,7 +304,7 @@ export function MapEditor({ maps, activeMap, initialMap, disabled }) {
           {(maps || []).map((m) => <option key={m} value={m}>{m}{m === activeMap ? ' (navigating)' : ''}</option>)}
         </select>
         <button className="button secondary" disabled={locked || !name} onClick={() => {
-          if ((pixelsDirty || zonesDirty) && !window.confirm('Discard unsaved changes?')) return
+          if ((pixelsDirty || zonesDirty || lowDirty) && !window.confirm('Discard unsaved changes?')) return
           void load(name)
         }}>{detail && detail.name === name ? 'Reload' : 'Open'}</button>
         <button className="button danger" disabled={locked || !name || name === activeMap} onClick={remove}>Delete</button>
@@ -298,20 +326,22 @@ export function MapEditor({ maps, activeMap, initialMap, disabled }) {
               style={{ cursor: tool === 'zone' || tool === 'remove-zone' ? 'crosshair' : 'cell' }} aria-label="Map editor" />
           </div>
           <p className="mode-detail">
-            White: free · grey: unknown · black: wall · orange: keep-out zone. Erase removes ghost rays and people; Wall closes gaps and doorways.
+            White: free · grey: unknown · black: wall · purple: low obstacle recorded by the D415 · orange: keep-out zone. Erase (free) removes ghost rays and people; Wall closes gaps and doorways.
             Drag a rectangle for a keep-out zone. While you navigate on this map, Nav2 plans around the zones and the Hub stops Navigation
             from moving into them (turning and leaving stay allowed). Zones need a correct pose: localize first.
+            Low obstacles are used for planning only, never to find the robot position. Use Erase low obstacle when a chair or box has moved away.
           </p>
           <div className="lidar-row">
             <button className="button primary" disabled={locked || !zonesDirty} onClick={saveZones}>Save zones on {name}</button>
+            <button className="button primary" disabled={locked || !lowDirty} onClick={saveLow}>Save low obstacles on {name}</button>
           </div>
           <div className="lidar-row">
             <input className="lidar-input" placeholder="new map name" value={newName} maxLength={40}
               onChange={(e) => setNewName(e.target.value.replace(/[^A-Za-z0-9_-]/g, ''))} />
-            <button className="button primary" disabled={locked || !nameValid || (!pixelsDirty && !zonesDirty)} onClick={saveAs}>Save as new map</button>
+            <button className="button primary" disabled={locked || !nameValid || (!pixelsDirty && !zonesDirty && !lowDirty)} onClick={saveAs}>Save as new map</button>
           </div>
           {newName && !nameValid && <p className="mode-detail">Choose a new name: {newName} already exists or is invalid.</p>}
-          {(pixelsDirty || zonesDirty) && <p className="mode-detail">Unsaved: {[pixelsDirty && 'map cleanup', zonesDirty && 'zones'].filter(Boolean).join(' and ')}. The cleaned map is saved only as a new map; {name} itself is never changed.</p>}
+          {(pixelsDirty || zonesDirty || lowDirty) && <p className="mode-detail">Unsaved: {[pixelsDirty && 'map cleanup', zonesDirty && 'zones', lowDirty && 'low obstacles'].filter(Boolean).join(' and ')}. Cleaned walls are saved only as a new map; the walls of {name} are never changed.</p>}
         </>
       )}
       {message && <p className="mode-detail">{message}</p>}

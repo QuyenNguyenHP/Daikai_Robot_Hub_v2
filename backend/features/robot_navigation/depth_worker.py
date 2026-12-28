@@ -8,6 +8,7 @@ scan the gate depends on. It never sends robot commands.
   depth.json                        the same obstacles for the Hub gate and page
   depth.jpg, color.jpg              pictures: red obstacle in the front corridor of the
                                     gate, yellow beside it, green free floor ahead
+  recorded.json                     with --record (while mapping): low obstacles in the map frame
   depth_requests/ -> depth_acks/    floor calibration, new mount
 """
 import argparse
@@ -29,6 +30,7 @@ from tf2_ros.buffer import Buffer
 from tf2_ros.transform_listener import TransformListener
 
 from backend.features.robot_navigation import depth_obstacles as obstacles
+from backend.features.robot_navigation.low_obstacles import MapRecorder
 from backend.shared.camera.ros2_camera import TOPICS
 
 SENSOR_QOS = QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT, history=HistoryPolicy.KEEP_LAST)
@@ -37,6 +39,8 @@ MAX_FRAME_AGE = 0.4
 POSE_WAIT_S = 1.0          # rf2o publishes odom -> base_link after the image was taken
 POSE_MAX_AGE = 0.6
 PICTURE_PERIOD = 0.4
+RECORD_PERIOD = 1.0
+FLOOR_FRAMES = 3           # frames in a row without free floor before it is reported
 COLOURS = {'free': (40, 170, 110), 'beside': (255, 205, 70), 'ahead': (255, 70, 80), 'stop': (255, 255, 255)}
 SCAN_RANGE = 3.6
 
@@ -67,7 +71,7 @@ def metric(message):
 
 
 class DepthNode(Node):
-    def __init__(self, directory, box):
+    def __init__(self, directory, box, record=False):
         super().__init__('robot_hub_depth_obstacles')
         self.directory = Path(directory)
         self.requests = self.directory / 'depth_requests'
@@ -85,6 +89,10 @@ class DepthNode(Node):
         self.recent = deque(maxlen=5)      # (time, camera points) for the calibration
         self.waiting = deque(maxlen=10)    # frames waiting for the robot pose at their time
         self.memory = obstacles.ObstacleMemory()
+        self.recorder = MapRecorder() if record else None
+        self.unrecorded = deque(maxlen=10)  # frames waiting for the map pose at their time
+        self.last_record = 0.0
+        self.floor_missing = FLOOR_FRAMES   # not free until seen
         self.times = deque(maxlen=20)
         self.state = {'captured_at': 0.0}
         self.scan = self.create_publisher(LaserScan, '/depth_scan', SCAN_QOS)
@@ -108,9 +116,9 @@ class DepthNode(Node):
         except (OSError, ValueError):
             self.mount = None
 
-    def pose(self, stamp):
-        """(x, y, yaw, stamp) of base_link in odom; raises when TF has none."""
-        found = self.tf.lookup_transform('odom', 'base_link', stamp)
+    def pose(self, stamp, frame='odom'):
+        """((x, y, yaw), stamp) of base_link in `frame`; raises when TF has none."""
+        found = self.tf.lookup_transform(frame, 'base_link', stamp)
         t, q = found.transform.translation, found.transform.rotation
         yaw = math.atan2(2.0 * (q.w * q.z + q.x * q.y), 1.0 - 2.0 * (q.y * q.y + q.z * q.z))
         return (t.x, t.y, yaw), found.header.stamp
@@ -119,6 +127,7 @@ class DepthNode(Node):
         self.handle_requests()
         try:
             self.process()
+            self.write_record()
         except Exception as exc:           # shown on the page; stale data then stops the robot
             self.state = {'captured_at': 0.0, 'error': str(exc)}
             write(self.directory / 'depth.json', self.state)
@@ -162,7 +171,13 @@ class DepthNode(Node):
             base = obstacles.to_base(points, normal, height, self.mount['forward'])
             obstacle, floor = obstacles.classify(base, self.box)
             marks = (base, obstacle, floor)
+            state['floor_ahead'] = self.floor_ahead(base[floor, :2], normal, height, k, message.height)
             self.waiting.append((message.header.stamp, now, base[obstacle, :2], base[floor, :2]))
+            if self.recorder is not None:
+                # Without the floor in the picture the heights are too uncertain for a map.
+                if state['floor']:
+                    self.unrecorded.append(self.waiting[-1])
+                self.replay(self.unrecorded, now, 'map', self.recorder)
             remembered = self.remember(now)
             state['pose_ok'] = remembered is not None
             # This frame's obstacles count at once, before the pose at its time is known.
@@ -175,19 +190,32 @@ class DepthNode(Node):
             self.last_picture = now
             self.picture(image, marks)
 
-    def remember(self, now):
-        """Update the memory, publish it for the costmaps, return it in base_link."""
-        while self.waiting:
-            stamp, received, obstacle, floor = self.waiting[0]
+    def replay(self, waiting, now, frame, memory):
+        """Hand waiting frames to `memory` once the robot pose at their time is known."""
+        while waiting:
+            stamp, received, obstacle, floor = waiting[0]
             try:
-                pose, _ = self.pose(Time.from_msg(stamp))
+                pose, _ = self.pose(Time.from_msg(stamp), frame)
             except Exception:              # not known yet
                 if now - received <= POSE_WAIT_S:
                     break
-                self.waiting.popleft()     # never known: do not guess where it was
+                waiting.popleft()          # never known: do not guess where it was
                 continue
-            self.waiting.popleft()
-            self.memory.update(obstacle, floor, pose, received)
+            waiting.popleft()
+            memory.update(obstacle, floor, pose, received)
+
+    def write_record(self):
+        now = time.monotonic()
+        if self.recorder is None or not self.recorder.changed or now - self.last_record < RECORD_PERIOD:
+            return
+        self.last_record = now
+        self.recorder.changed = False
+        write(self.directory / 'recorded.json', {'version': time.time_ns() // 1000000,
+                                                 'points': np.round(self.recorder.points(), 3).tolist()})
+
+    def remember(self, now):
+        """Update the memory, publish it for the costmaps, return it in base_link."""
+        self.replay(self.waiting, now, 'odom', self.memory)
         try:
             pose, stamp = self.pose(Time())
         except Exception:
@@ -205,6 +233,15 @@ class DepthNode(Node):
         scan.ranges = obstacles.virtual_scan(points).astype(np.float32).tolist()
         self.scan.publish(scan)
         return points
+
+    def floor_ahead(self, floor, normal, height, k, rows):
+        lane = self.lane()
+        if lane is None:
+            return {'share': 0.0, 'clear': False}
+        view = obstacles.describe({'normal': normal, 'height': height, 'forward': self.mount['forward']}, k, rows)
+        share = obstacles.floor_share(floor, view['floor_visible_from_m'], lane)
+        self.floor_missing = 0 if share >= obstacles.MIN_FLOOR_SHARE else self.floor_missing + 1
+        return {'share': round(share, 2), 'clear': self.floor_missing < FLOOR_FRAMES}
 
     def lane(self):
         try:
@@ -275,6 +312,9 @@ class DepthNode(Node):
             self.load_mount()
             self.memory.clear()
             self.waiting.clear()
+            if self.recorder is not None:  # placed with the old mount
+                self.recorder.clear()
+                self.unrecorded.clear()
             return {}
         raise ValueError('Unknown request type: %s' % request.get('type'))
 
@@ -283,11 +323,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('directory')
     parser.add_argument('--box', type=float, nargs=3, default=(0.23, 0.23, 0.33))
+    parser.add_argument('--record', action='store_true', help='collect low obstacles for the map being made')
     args = parser.parse_args()
     rclpy.init(args=[])
     node = None
     try:
-        node = DepthNode(args.directory, tuple(args.box))
+        node = DepthNode(args.directory, tuple(args.box), args.record)
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass

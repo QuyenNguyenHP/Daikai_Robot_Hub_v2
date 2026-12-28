@@ -225,7 +225,7 @@ class ServiceTests(unittest.TestCase):
 
     def test_refused_path_starts_nothing(self):
         lidar = Mock()
-        lidar.send_path.side_effect = PathError('The path crosses a wall or keep-out zone.')
+        lidar.send_path.side_effect = PathError('The path crosses a wall, recorded obstacle or keep-out zone.')
         navigation = self.navigation(lidar)
         with self.assertRaisesRegex(NavigationError, 'wall'):
             navigation.start_path([(6.0, 2.0)])

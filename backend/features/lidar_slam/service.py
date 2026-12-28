@@ -5,8 +5,9 @@ the same local ROS domain as the RealSense camera; the Unitree backend process
 never imports rclpy. Data comes back through the latest-sample files written
 by backend/features/lidar_slam/worker.py.
 
-While navigating on a map a fourth process turns D415 depth into obstacles
-(backend/features/robot_navigation/depth_worker.py) for the costmaps and the gate.
+While mapping or navigating a fourth process turns D415 depth into obstacles
+(backend/features/robot_navigation/depth_worker.py) for the costmaps and the gate. While
+mapping it also records low obstacles, saved with the map as a separate layer.
 
 The lidar gate (backend/features/lidar_slam/lidar_gate.py) limits autonomous velocity commands
 only. It is armed while the user keeps the lidar started: a stale scan, a
@@ -27,9 +28,12 @@ from collections import deque
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import numpy as np
+
 from backend.core.paths import PROJECT_ROOT as REPOSITORY
 from backend.features.lidar_slam import drawn_path, keepout, lidar_gate, map_files
-from backend.features.robot_navigation.depth_monitor import MIN_CELLS, DepthMonitor
+from backend.features.robot_navigation import low_obstacles
+from backend.features.robot_navigation.depth_monitor import MIN_CELLS, NO_FLOOR, DepthMonitor
 from backend.infrastructure.ros2.runtime import ros_environment, ros_prefix
 
 LAUNCH_DIRECTORY = Path(__file__).resolve().parent / 'launch'
@@ -104,6 +108,7 @@ class Ros2LidarService:
         self._gate_settings = dict(lidar_gate.DEFAULT_SETTINGS)
         self._last_gate = None
         self._zones = []          # keep-out zones of the active navigation map (gate lock)
+        self._low = (0, [])       # (version, points) of its recorded low obstacles (gate lock)
         self._node_crash = None   # first ROS node of the SLAM/Nav2 launch that crashed
         self._cache = {}
         self._imu_rows = deque(maxlen=IMU_ROWS)
@@ -212,7 +217,7 @@ class Ros2LidarService:
     def _request(self, kind, timeout=5.0, target='worker', **values):
         if self._directory is None or not self._alive(target):
             raise Ros2LidarError('Start the lidar first.' if target == 'worker'
-                                 else 'Load a map first: the D415 obstacle worker is not running.')
+                                 else 'Start mapping or load a map first: the D415 obstacle worker is not running.')
         prefix = '' if target == 'worker' else target + '_'
         request_id = uuid.uuid4().hex
         requests = self._path(prefix + 'requests')
@@ -300,23 +305,31 @@ class Ros2LidarService:
         if depth['blind'] and (desired[0] or desired[1]):
             return (0.0, 0.0, desired[2]), ['D415 sees nothing (covered or too close)']
         result, reasons = lidar_gate.apply(desired, depth['directions'])
+        if result[0] > 0 and not depth['floor_clear']:
+            return (0.0, result[1], result[2]), [NO_FLOOR]
         return result, ['%s (D415)' % reason for reason in reasons]
 
     def front_blocked(self):
-        """True while the lidar or the D415 sees an obstacle in the front corridor."""
+        """True while an obstacle is in the front corridor or the D415 sees no free floor there."""
         with self._gate_lock:
             settings = dict(self._gate_settings)
-        states = (self.gate_state()['directions'], self.depth.state(settings)['directions'])
+        depth = self.depth.state(settings)
+        if depth['ready'] and not depth['floor_clear']:
+            return True
+        states = (self.gate_state()['directions'], depth['directions'])
         return any(directions is not None and directions['front']['blocked'] for directions in states)
 
-    def front_obstacle(self):
-        """{'source', 'distance_m'} of the nearest obstacle blocking the front corridor, or None."""
+    def front_problem(self):
+        """What blocks the front corridor, as a text for the page, or None."""
         with self._gate_lock:
             settings = dict(self._gate_settings)
+        depth = self.depth.state(settings)
         found = [(state['front']['nearest_m'], source) for source, state in (
-            ('lidar', self.gate_state()['directions']), ('D415', self.depth.state(settings)['directions']))
+            ('lidar', self.gate_state()['directions']), ('D415', depth['directions']))
             if state is not None and state['front']['blocked']]
-        return {'source': min(found)[1], 'distance_m': round(min(found)[0], 2)} if found else None
+        if found:
+            return '%s sees an obstacle %.2f m ahead' % (min(found)[1], min(found)[0])
+        return NO_FLOOR if depth['ready'] and not depth['floor_clear'] else None
 
     def clear_heading(self, prefer, limit):
         """Turn in place that frees the front corridor for both sensors, None without one."""
@@ -324,8 +337,9 @@ class Ros2LidarService:
             settings = dict(self._gate_settings)
         scan, _ = self.scan()
         return lidar_gate.clear_heading(
-            (((scan or {}).get('points') or [], settings['min_points']),
-             (self._read_json('depth.json').get('points') or [], MIN_CELLS)), settings, prefer, limit)
+            (((scan or {}).get('points') or [], settings),
+             (self._read_json('depth.json').get('points') or [], lidar_gate.for_depth(settings, MIN_CELLS))),
+            prefer, limit)
 
     def imu_heading(self):
         """(heading rad, turn rate rad/s) from the IMU, None when older than 0.3 s."""
@@ -416,7 +430,7 @@ class Ros2LidarService:
             self._localization = None
             # Forget the previous mode's map, goal and plan before the next one starts.
             self._request('reset_navigation')
-            for name in ('map.json', 'map.png', 'pose.json'):
+            for name in ('map.json', 'map.png', 'pose.json', 'recorded.json', 'low.pgm'):
                 try:
                     self._path(name).unlink()
                 except (FileNotFoundError, AttributeError):
@@ -425,7 +439,9 @@ class Ros2LidarService:
             self._map_name = None
             with self._gate_lock:
                 self._zones = []
+                self._low = (0, [])
             if mode == 'mapping':
+                self._launch_depth('--record')
                 self._launch('slam', self._ros2_launch('mapping.launch.py'))
             elif mode == 'navigation':
                 x, y, yaw = initial_pose
@@ -433,9 +449,7 @@ class Ros2LidarService:
                 nav_yaml = self._write_nav_map(map_yaml, zones)
                 with self._gate_lock:
                     self._zones = zones
-                self.depth.prepare(self._gate_settings)
-                self._launch('depth', [self.python, '-m', 'backend.features.robot_navigation.depth_worker',
-                                       self._directory.name, '--box', *[repr(v) for v in self.self_filter_box()]])
+                self._launch_depth()
                 self._launch('slam', self._ros2_launch(
                     'navigation.launch.py', map=str(map_yaml), nav_map=str(nav_yaml),
                     initial_x=repr(float(x)), initial_y=repr(float(y)), initial_yaw=repr(float(yaw))))
@@ -448,6 +462,11 @@ class Ros2LidarService:
                 threading.Thread(target=self._auto_localize_when_ready, args=(serial,),
                                  name='lidar-auto-localize', daemon=True).start()
             return self.status()
+
+    def _launch_depth(self, *options):
+        self.depth.prepare(self._gate_settings)
+        self._launch('depth', [self.python, '-m', 'backend.features.robot_navigation.depth_worker',
+                               self._directory.name, '--box', *[repr(v) for v in self.self_filter_box()], *options])
 
     AUTO_LOCALIZE_WAIT_S = 60.0
     STOP_SETTLE_S = 2.0      # the R1 still coasts and steps after the final zero command
@@ -517,6 +536,7 @@ class Ros2LidarService:
                 self._armed = False
                 self._last_gate = None
                 self._zones = []
+                self._low = (0, [])
             self._stop_processes()
             if self._directory is not None:
                 self._directory.cleanup()
@@ -568,7 +588,75 @@ class Ros2LidarService:
                 raise Ros2LidarError('Start mapping before saving a map.')
             self.maps_directory.mkdir(parents=True, exist_ok=True)
             result = self._request('save_map', timeout=10.0, path=str(path))
-        return {'name': name, 'width': result.get('width'), 'height': result.get('height'), 'maps': self.list_maps()}
+            warning, count = None, 0
+            try:
+                count = self._save_recorded(name)
+            except (Ros2LidarError, OSError, ValueError) as exc:
+                warning = 'The lidar map is saved, but without low obstacles: %s' % exc
+        return {'name': name, 'width': result.get('width'), 'height': result.get('height'), 'maps': self.list_maps(),
+                'low_obstacle_cells': count, 'warning': warning}
+
+    # --- low obstacles recorded by the D415 -----------------------------------
+    def low_path(self, name):
+        return self.map_path(name).with_suffix('.low.pgm')
+
+    def _save_recorded(self, name):
+        """Store what the D415 recorded beside the map just saved; returns the number of cells."""
+        # A map saved again under the same name has a new frame: never keep the old layer.
+        self._write_low(name, None)
+        points = self._read_json('recorded.json').get('points') or []
+        if not points:
+            return 0
+        data = map_files.read_map(self.map_path(name))
+        if abs(data['origin'][2]) > 1e-6:
+            raise Ros2LidarError('the map has a rotated origin.')
+        mask = low_obstacles.layer(points, data['pixels'], data['resolution'], *data['origin'][:2])
+        self._write_low(name, mask)
+        return int(np.count_nonzero(mask))
+
+    def _write_low(self, name, mask):
+        path = self.low_path(name)
+        if mask is not None and mask.any():
+            low_obstacles.write_layer(path, mask)
+        elif path.is_file():
+            path.unlink()
+
+    def _load_low(self, name, shape):
+        try:
+            return low_obstacles.read_layer(self.low_path(name), shape)
+        except (OSError, ValueError) as exc:
+            raise Ros2LidarError('Low obstacles of %s are unreadable: %s' % (name, exc)) from exc
+
+    def set_low_obstacles(self, name, mask):
+        """Save a map's edited low obstacles; on the active map they apply at once."""
+        detail = self.map_detail(name)
+        if mask.shape != (detail['height'], detail['width']):
+            raise Ros2LidarError('The low obstacles have a different size from %s.' % name)
+        with self._lock:
+            self._write_low(name, mask)
+            active, warning = self._reload_active(name)
+        return {'name': name, 'low_obstacle_cells': int(np.count_nonzero(mask)), 'active': active,
+                'warning': warning and 'Low obstacles saved, but the planner map was not reloaded: %s' % warning}
+
+    def _reload_active(self, name):
+        """(active, error text): give Nav2 the changed planner map when `name` is in use."""
+        if self._mode != 'navigation' or self._map_name != name:
+            return False, None
+        try:
+            nav_yaml = self._write_nav_map(self.map_path(name), self.load_zones(name))
+            self._request('reload_nav_map', path=str(nav_yaml))
+        except (Ros2LidarError, OSError, ValueError) as exc:
+            return True, str(exc)
+        return True, None
+
+    def low_obstacle_points(self):
+        """Map positions for the page: the recording so far, or the layer of the map in use."""
+        if self._mode == 'mapping':
+            recorded = self._read_json('recorded.json')
+            return {'version': recorded.get('version', 0), 'points': recorded.get('points') or []}
+        with self._gate_lock:
+            version, points = self._low
+        return {'version': version, 'points': points}
 
     # --- map editing and keep-out zones -------------------------------------------
     def zones_path(self, name):
@@ -590,7 +678,7 @@ class Ros2LidarService:
         os.replace(str(tmp), str(path))
 
     def _write_nav_map(self, map_yaml, zones):
-        """Planner map: the saved map with every keep-out zone painted as a wall."""
+        """Planner map: the saved map with low obstacles and keep-out zones painted as walls."""
         try:
             data = map_files.read_map(map_yaml)
         except (OSError, ValueError) as exc:
@@ -599,10 +687,15 @@ class Ros2LidarService:
             raise Ros2LidarError('Keep-out zones need a map without a rotated origin.')
         with self._gate_lock:
             grow = keepout.planner_grow(self._gate_settings)
-        pixels = keepout.compose(data['pixels'], data['resolution'], data['origin'][0], data['origin'][1],
-                                 zones, grow)
+        place = (data['resolution'], data['origin'][0], data['origin'][1])
+        low = self._load_low(Path(map_yaml).stem, data['pixels'].shape)
+        pixels = keepout.compose(data['pixels'], *place, zones, grow)
+        pixels[low] = map_files.OCCUPIED
         nav_yaml = self._path('nav_map.yaml')
         map_files.write_map(nav_yaml, pixels, data['resolution'], data['origin'])
+        low_obstacles.write_layer(self._path('low.pgm'), low)      # known obstacles for the detour check
+        with self._gate_lock:
+            self._low = (time.time_ns() // 1000000, np.round(low_obstacles.layer_points(low, *place), 3).tolist())
         return nav_yaml
 
     def map_detail(self, name):
@@ -616,15 +709,17 @@ class Ros2LidarService:
         return {'name': name, 'width': data['width'], 'height': data['height'],
                 'resolution': data['resolution'], 'origin_x': data['origin'][0],
                 'origin_y': data['origin'][1], 'origin_yaw': data['origin'][2],
-                'pixels': data['pixels'], 'zones': self.load_zones(name)}
+                'pixels': data['pixels'], 'low_obstacles': self._load_low(name, data['pixels'].shape),
+                'zones': self.load_zones(name)}
 
-    def save_map_as(self, source, new_name, pixels, zones=None):
+    def save_map_as(self, source, new_name, pixels, zones=None, low=None):
         """Save an edited copy of `source` as a new map; `source` is never changed."""
         target = self.map_path(new_name)
         detail = self.map_detail(source)
         if target.exists():
             raise Ros2LidarError('A map named %s already exists; choose a new name.' % new_name)
-        if pixels.shape != (detail['height'], detail['width']):
+        low = detail['low_obstacles'] if low is None else low
+        if pixels.shape != (detail['height'], detail['width']) or low.shape != pixels.shape:
             raise Ros2LidarError('The edited map has a different size from %s.' % source)
         try:
             zones = detail['zones'] if zones is None else keepout.normalize_zones(zones)
@@ -633,6 +728,7 @@ class Ros2LidarService:
         self.maps_directory.mkdir(parents=True, exist_ok=True)
         map_files.write_map(target, pixels, detail['resolution'],
                             (detail['origin_x'], detail['origin_y'], detail['origin_yaw']))
+        self._write_low(new_name, low)
         if zones:
             self._write_zones(new_name, zones)
         return {'name': new_name, 'maps': self.list_maps()}
@@ -647,19 +743,14 @@ class Ros2LidarService:
             raise Ros2LidarError(str(exc)) from exc
         with self._lock:
             self._write_zones(name, zones)
-            active = self._mode == 'navigation' and self._map_name == name
-            warning = None
-            if active:
+            if self._mode == 'navigation' and self._map_name == name:
                 # The Hub gate applies the new zones immediately; Nav2's planner
                 # map follows once map_server has reloaded it.
                 with self._gate_lock:
                     self._zones = zones
-                try:
-                    nav_yaml = self._write_nav_map(self.map_path(name), zones)
-                    self._request('reload_nav_map', path=str(nav_yaml))
-                except (Ros2LidarError, OSError, ValueError) as exc:
-                    warning = 'Zones saved and enforced by the Hub, but the planner map was not reloaded: %s' % exc
-        return {'name': name, 'zones': zones, 'active': active, 'warning': warning}
+            active, warning = self._reload_active(name)
+        return {'name': name, 'zones': zones, 'active': active, 'warning': warning and
+                'Zones saved and enforced by the Hub, but the planner map was not reloaded: %s' % warning}
 
     def delete_map(self, name):
         path = self.map_path(name)
@@ -674,7 +765,8 @@ class Ros2LidarService:
             except (OSError, ValueError):
                 pass
             path.unlink()
-            for extra in ([path.parent / image] if image and '/' not in image else []) + [self.zones_path(name)]:
+            for extra in ([path.parent / image] if image and '/' not in image else []) + [
+                    self.zones_path(name), self.low_path(name)]:
                 try:
                     extra.unlink()
                 except FileNotFoundError:
@@ -693,12 +785,22 @@ class Ros2LidarService:
         return bool(zones) and keepout.footprint_violation(
             float(x), float(y), float(yaw), zones, keepout.body_points(settings)) > 0
 
+    def goal_on_low_obstacle(self, x, y):
+        with self._gate_lock:
+            points = self._low[1]
+            half = min(self._gate_settings[key] for key in (
+                'footprint_front_m', 'footprint_rear_m', 'footprint_half_width_m'))
+        return any(math.hypot(px - x, py - y) < half for px, py in points)
+
     def send_goal(self, x, y, yaw):
         with self._lock:
             if self._mode != 'navigation':
                 raise Ros2LidarError('Select a saved map and start navigation first.')
         if self.goal_in_zone(x, y, yaw):
             raise Ros2LidarError('The goal is inside a keep-out zone; pick another goal.')
+        if self.goal_on_low_obstacle(x, y):
+            raise Ros2LidarError('The goal is on a recorded low obstacle; pick another goal, or erase the obstacle '
+                                 'in the map editor if it is gone.')
         return self._request('goal', x=float(x), y=float(y), yaw=float(yaw))
 
     def plan_path(self, points, yaw=None):
@@ -724,6 +826,7 @@ class Ros2LidarService:
             raise Ros2LidarError('Drawn paths need a map without a rotated origin.')
         place = (data['resolution'], data['origin'][0], data['origin'][1])
         pixels = keepout.compose(data['pixels'], *place, zones)
+        pixels[self._load_low(map_yaml.stem, pixels.shape)] = map_files.OCCUPIED
         return drawn_path.build((pose['x'], pose['y']), points, yaw, pixels, *place,
                                 drawn_path.body_clearance(settings))
 
@@ -856,6 +959,7 @@ class Ros2LidarService:
             zones = list(self._zones)
         if last_gate:
             last_gate['age_s'] = round(now - last_gate.pop('at'), 2)
+        low = self.low_obstacle_points()
         scan, age = self.scan()
         pose = self._read_json('pose.json')
         if pose.get('updated_at') is not None:
@@ -879,6 +983,7 @@ class Ros2LidarService:
             'navigation': self.navigation(),
             'localization': localization,
             'zones': zones,
+            'low_obstacles': {'version': low['version'], 'cells': len(low['points'])},
             'node_crash': crash,
             'error': error, 'output': logs[-25:],
         }

@@ -1,4 +1,5 @@
 import { useMapImage } from '../../shared/hooks/useMapImage.js'
+import { useLowObstacles } from '../../shared/hooks/useLowObstacles.js'
 import { useStatusSocket } from '../../shared/hooks/useStatusSocket.js'
 import { LidarCanvas } from '../../shared/components/LidarCanvas.jsx'
 import { useState } from 'react'
@@ -7,7 +8,8 @@ import { MapEditor } from './components/MapEditor.jsx'
 
 const DIRECTION_LABELS = { front: 'Front', rear: 'Rear', left: 'Left', right: 'Right' }
 const GATE_FIELDS = [
-  ['front_stop_m', 'Front stop (m)', 0.2, 3, 0.05],
+  ['front_stop_m', 'Front stop, lidar (m)', 0.2, 3, 0.05],
+  ['depth_front_stop_m', 'Front stop, D415 (m)', 0.3, 3, 0.05],
   ['rear_stop_m', 'Rear stop (m)', 0.1, 3, 0.05],
   ['side_stop_m', 'Side stop (m)', 0.1, 2, 0.05],
   ['margin_m', 'Corridor margin (m)', 0, 0.5, 0.01],
@@ -22,6 +24,8 @@ export function LidarSlamPage() {
   const [busy, setBusy] = useState('')
   const [error, setError] = useState('')
   const mapImage = useMapImage(status?.map?.version)
+  const lowObstacles = useLowObstacles(status?.low_obstacles?.version)
+  const [saved, setSaved] = useState('')
   const [mapName, setMapName] = useState('')
   const [gateDraft, setGateDraft] = useState(null)
 
@@ -47,11 +51,11 @@ export function LidarSlamPage() {
           <div><p className="eyebrow">RPLIDAR A2M12 · ROS2</p><h2>{mode === 'off' ? 'Live scan (robot frame)' : mode === 'mapping' ? 'SLAM mapping' : `Navigation · ${status?.map_name || ''}`}</h2></div>
           <span className={`status-pill ${scanFresh ? 'live' : ''}`}><i />{!online ? 'Offline' : scanFresh ? `Scan ${status?.scan?.hz || ''} Hz` : running ? 'Waiting for scan' : 'Stopped'}</span>
         </div>
-        <LidarCanvas status={status} mapImage={mapImage} />
+        <LidarCanvas status={status} mapImage={mapImage} lowObstacles={lowObstacles} />
         <p className="mode-detail">
           {mode === 'off' && 'Robot frame: forward is up. Red points are the newest scan; coloured boxes are the safety corridors. Check the mounting: an object placed in front of the robot must appear above the blue footprint.'}
-          {mode === 'mapping' && 'Walk the robot slowly (Console or remote) around the area. Avoid fast turns; scan matching has no wheel odometry. Save the map when the walls look complete.'}
-          {mode === 'navigation' && 'A saved map is loaded for Robot Navigation. Orange: keep-out zones.'}
+          {mode === 'mapping' && 'Walk the robot slowly (Console or remote) around the area. Avoid fast turns; scan matching has no wheel odometry. Purple: low obstacles recorded by the D415. It sees about 3 m ahead, so walk slowly towards tables, chairs and boxes. Save the map when the walls look complete.'}
+          {mode === 'navigation' && 'A saved map is loaded for Robot Navigation. Orange: keep-out zones. Purple: recorded low obstacles.'}
         </p>
       </section>
 
@@ -80,8 +84,16 @@ export function LidarSlamPage() {
           </div>
           <div className="lidar-row">
             <input className="lidar-input" placeholder="map name" value={mapName} maxLength={40} onChange={(e) => setMapName(e.target.value.replace(/[^A-Za-z0-9_-]/g, ''))} />
-            <button className="button primary" disabled={locked || mode !== 'mapping' || !mapName} onClick={() => run('save', () => saveLidarMap(mapName))}>Save map</button>
+            <button className="button primary" disabled={locked || mode !== 'mapping' || !mapName} onClick={async () => {
+              setSaved('')
+              const result = await run('save', () => saveLidarMap(mapName))
+              if (result) setSaved(result.warning || `Saved ${result.name} with ${result.low_obstacle_cells ? `${result.low_obstacle_cells} cells of low obstacles` : 'no low obstacles'}.`)
+            }}>Save map</button>
           </div>
+          {saved && <p className="mode-detail">{saved}</p>}
+          {mode === 'mapping' && (status?.depth?.ready
+            ? <p className="mode-detail">D415: recording low obstacles ({status.low_obstacles?.cells || 0} cells). An object must stay in view for about 2 s.</p>
+            : <p className="error-message">Low obstacles are not recorded: {status?.depth?.reason || 'no D415 data'}. Start the D415 and calibrate its floor on the Robot Navigation page; mapping goes on meanwhile. Without it the map has walls only.</p>)}
           <p className="mode-detail">Saved maps: {status?.maps?.length ? status.maps.join(', ') : 'none'}. Load one on the Robot Navigation page to drive on it.</p>
         </section>
 
@@ -102,7 +114,7 @@ export function LidarSlamPage() {
               )
             })}
           </div>
-          <p className="mode-detail">While the lidar runs, Navigation cannot move into a blocked corridor, and stops when the scan is older than {settings?.max_age_s ?? 0.35} s. While navigating on a map, the same corridors also apply to D415 obstacles, and the robot cannot move into its keep-out zones{status?.zones?.length ? ` (${status.zones.length} active)` : ''}. Turning stays allowed. Console and Teleoperation are not limited. The lidar sees only at head height; the D415 adds lower objects in front of the robot.</p>
+          <p className="mode-detail">While the lidar runs, Navigation cannot move into a blocked corridor, and stops when the scan is older than {settings?.max_age_s ?? 0.35} s. While navigating on a map, the same corridors also apply to D415 obstacles, driving ahead needs free floor seen by the D415, the robot slows to 0.2 m/s with an obstacle within 0.5 m ahead, and it cannot move into its keep-out zones{status?.zones?.length ? ` (${status.zones.length} active)` : ''}. Turning stays allowed. Console and Teleoperation are not limited. The lidar sees only at head height; the D415 adds lower objects in front of the robot.</p>
           {gate?.last?.blocked?.length > 0 && gate.last.age_s < 2 && <p className="error-message">Autonomous command limited: {gate.last.blocked.join(', ')}</p>}
           {settings && (
             <details className="lidar-settings">

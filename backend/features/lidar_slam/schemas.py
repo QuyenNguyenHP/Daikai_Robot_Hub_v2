@@ -35,11 +35,18 @@ class LidarMapSaveAsRequest(BaseModel):
     # base64 of the uint8 pixels, row 0 at the top (0 wall, 205 unknown, 254 free)
     pixels: str = Field(min_length=4, max_length=22_000_000)
     zones: _typing38.Optional[List[KeepoutZone]] = Field(default=None, max_length=50)
+    # Same layout, 0 = low obstacle, 254 = nothing; None copies them from the source map.
+    low_obstacles: _typing38.Optional[str] = Field(default=None, min_length=4, max_length=22_000_000)
+
+
+class LidarLowObstaclesRequest(BaseModel):
+    low_obstacles: str = Field(min_length=4, max_length=22_000_000)
 
 
 class LidarGateRequest(BaseModel):
     enabled: _typing38.Optional[bool] = None
     front_stop_m: _typing38.Optional[float] = None
+    depth_front_stop_m: _typing38.Optional[float] = None
     rear_stop_m: _typing38.Optional[float] = None
     side_stop_m: _typing38.Optional[float] = None
     margin_m: _typing38.Optional[float] = None

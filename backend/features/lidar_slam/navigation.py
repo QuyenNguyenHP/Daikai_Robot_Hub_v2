@@ -160,7 +160,7 @@ class TurnControl:
                 self.heading = heading[0] if heading else None
                 self.running, self.limit = 0.0, abs(angle) / 0.5 + 2.5
                 return self._turn_away(heading, dt) or ZERO, 'Turning away from an obstacle'
-        return ZERO, 'Waiting: obstacle ahead'
+        return ZERO, 'Waiting: the way ahead is not free'
 
 
 class WaitLimit:
@@ -391,9 +391,8 @@ class RobotNavigationService:
                             navigation.get('status_text') or 'Nav2 found no way (%s)' % state.lower())
                 return None
             seconds = wait.update(self.controller.last_stream_velocity, dt)
-            obstacle = self.lidar.front_obstacle() if seconds >= WAIT_SHOWN_S else None
-            reason = ('%s sees an obstacle %.2f m ahead' % (obstacle['source'], obstacle['distance_m']) if obstacle
-                      else 'no free way to it was found')
+            problem = self.lidar.front_problem() if seconds >= WAIT_SHOWN_S else None
+            reason = problem or 'no free way to it was found'
             if seconds >= WAIT_LIMIT_S:
                 raise NavigationError('Cannot reach the goal: %s. Stopped after waiting %d s.' % (reason, WAIT_LIMIT_S))
             velocity, label = command_from(navigation, max_linear=max_linear, max_turn=max_turn)
@@ -408,7 +407,7 @@ class RobotNavigationService:
                 self._velocity = velocity
                 # A long turn in place is no wait.
                 self._waiting = {'reason': reason, 'seconds': int(seconds), 'limit_s': int(WAIT_LIMIT_S)} if (
-                    seconds >= WAIT_SHOWN_S and (obstacle or velocity == ZERO)) else None
+                    seconds >= WAIT_SHOWN_S and (problem or velocity == ZERO)) else None
             elapsed = time.monotonic() - started
             if elapsed - last_sample[0] >= TRACE_PERIOD:
                 last_sample[0] = elapsed
@@ -443,7 +442,7 @@ class RobotNavigationService:
                 self._waiting = None
                 self._token = None
                 if self._state in ('Waiting for a plan', 'Following plan', 'Waiting for move_base velocity',
-                                   'Turning away from an obstacle', 'Waiting: obstacle ahead',
+                                   'Turning away from an obstacle', 'Waiting: the way ahead is not free',
                                    'Waiting: no way around the obstacle'):
                     self._state = 'Stopped'
 
