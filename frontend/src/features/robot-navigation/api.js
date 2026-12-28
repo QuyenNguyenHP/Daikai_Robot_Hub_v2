@@ -11,6 +11,6 @@ export const stopNavigation = () => jsonPost('/api/robot/navigation/stop', undef
 export const leaveNavigation = () => fetch(`${API_URL}/api/robot/navigation/stop`, { method: 'POST', keepalive: true })
 
 // D415 obstacle detection
-export const getDepthPictureUrl = (version) => `${API_URL}/api/robot/navigation/depth.jpg?v=${version}`
+export const getDepthPictureUrl = (name, version) => `${API_URL}/api/robot/navigation/${name}.jpg?v=${version}`
 export const calibrateDepth = () => jsonPost('/api/robot/navigation/depth/calibrate')
 export const setDepthForward = (forward) => jsonPost('/api/robot/navigation/depth/mount', { forward_m: forward })

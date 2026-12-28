@@ -331,7 +331,10 @@ class Ros2LidarService:
                 self._gate_settings = lidar_gate.validate_settings(values, self._gate_settings)
             except ValueError as exc:
                 raise Ros2LidarError(str(exc)) from exc
-            return dict(self._gate_settings)
+            settings = dict(self._gate_settings)
+        if self._directory is not None:
+            self.depth.write_lane(settings)
+        return settings
 
     # --- lifecycle ------------------------------------------------------------
     def start(self):
@@ -404,7 +407,7 @@ class Ros2LidarService:
                 nav_yaml = self._write_nav_map(map_yaml, zones)
                 with self._gate_lock:
                     self._zones = zones
-                self.depth.prepare()
+                self.depth.prepare(self._gate_settings)
                 self._launch('depth', [self.python, '-m', 'backend.features.robot_navigation.depth_worker',
                                        self._directory.name, '--box', *[repr(v) for v in self.self_filter_box()]])
                 self._launch('slam', self._ros2_launch(

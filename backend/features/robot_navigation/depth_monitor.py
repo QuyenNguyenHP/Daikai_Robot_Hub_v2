@@ -31,16 +31,26 @@ class DepthMonitor:
         except (OSError, ValueError):
             return None
 
-    def prepare(self):
+    def prepare(self, settings):
         """Files the worker expects; call before it starts."""
         for name in ('depth_requests', 'depth_acks'):
             self._path(name).mkdir(parents=True, exist_ok=True)
-        for name in ('depth.json', 'depth.jpg'):
+        for name in ('depth.json', 'depth.jpg', 'color.jpg'):
             try:
                 self._path(name).unlink()
             except FileNotFoundError:
                 pass
         self._path('depth_mount.json').write_text(json.dumps(self.mount()))
+        self.write_lane(settings)
+
+    def write_lane(self, settings):
+        """The front corridor of the gate, drawn by the worker in its pictures."""
+        path = self._path('depth_lane.json')
+        tmp = path.with_name('.depth_lane.json.tmp')
+        tmp.write_text(json.dumps({
+            'half_width': settings['footprint_half_width_m'] + settings['margin_m'],
+            'front': settings['footprint_front_m'], 'stop': settings['footprint_front_m'] + settings['front_stop_m']}))
+        os.replace(str(tmp), str(path))
 
     def _apply(self, mount):
         self.mount_file.parent.mkdir(parents=True, exist_ok=True)
@@ -69,8 +79,8 @@ class DepthMonitor:
         self._apply(mount)
         return depth_obstacles.describe(mount)
 
-    def picture(self):
-        path = self._path('depth.jpg')
+    def picture(self, name='depth.jpg'):
+        path = self._path(name)
         return path if path is not None and path.is_file() else None
 
     def state(self, settings):

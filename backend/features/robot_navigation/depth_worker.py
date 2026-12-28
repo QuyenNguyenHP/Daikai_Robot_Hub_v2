@@ -6,7 +6,8 @@ scan the gate depends on. It never sends robot commands.
   aligned depth image + CameraInfo  newest frame only, processed at 10 Hz
   /depth_scan                       remembered obstacles around base_link (costmaps)
   depth.json                        the same obstacles for the Hub gate and page
-  depth.jpg                         picture: red obstacle, green floor
+  depth.jpg, color.jpg              pictures: red obstacle in the front corridor of the
+                                    gate, yellow beside it, green free floor ahead
   depth_requests/ -> depth_acks/    floor calibration, new mount
 """
 import argparse
@@ -36,6 +37,7 @@ MAX_FRAME_AGE = 0.4
 POSE_WAIT_S = 1.0          # rf2o publishes odom -> base_link after the image was taken
 POSE_MAX_AGE = 0.6
 PICTURE_PERIOD = 0.4
+COLOURS = {'free': (40, 170, 110), 'beside': (255, 205, 70), 'ahead': (255, 70, 80), 'stop': (255, 255, 255)}
 SCAN_RANGE = 3.6
 
 
@@ -77,6 +79,7 @@ class DepthNode(Node):
         self.listener = TransformListener(self.tf, self)
         self.image = None
         self.info = None
+        self.color = None
         self.last_stamp = 0.0
         self.last_picture = 0.0
         self.recent = deque(maxlen=5)      # (time, camera points) for the calibration
@@ -86,11 +89,15 @@ class DepthNode(Node):
         self.state = {'captured_at': 0.0}
         self.scan = self.create_publisher(LaserScan, '/depth_scan', SCAN_QOS)
         self.create_subscription(Image, TOPICS['aligned_depth'], self.on_image, SENSOR_QOS)
+        self.create_subscription(Image, TOPICS['color'], self.on_color, SENSOR_QOS)
         self.create_subscription(CameraInfo, TOPICS['aligned_depth_info'], self.on_info, SENSOR_QOS)
         self.create_timer(0.1, self.on_timer)
 
     def on_image(self, message):
         self.image = message
+
+    def on_color(self, message):
+        self.color = message
 
     def on_info(self, message):
         self.info = message
@@ -154,7 +161,7 @@ class DepthNode(Node):
             normal, height, state['floor'] = obstacles.corrected(points, self.mount)
             base = obstacles.to_base(points, normal, height, self.mount['forward'])
             obstacle, floor = obstacles.classify(base, self.box)
-            marks = (obstacle, floor)
+            marks = (base, obstacle, floor)
             self.waiting.append((message.header.stamp, now, base[obstacle, :2], base[floor, :2]))
             remembered = self.remember(now)
             state['pose_ok'] = remembered is not None
@@ -199,19 +206,48 @@ class DepthNode(Node):
         self.scan.publish(scan)
         return points
 
+    def lane(self):
+        try:
+            return json.loads((self.directory / 'depth_lane.json').read_text())
+        except (OSError, ValueError):
+            return None
+
     def picture(self, image, marks):
+        """The depth and the colour picture with the same marks; both show the same pixels."""
         small = image[::2, ::2]
         valid = np.isfinite(small) & (small >= obstacles.MIN_DEPTH) & (small <= obstacles.MAX_DEPTH)
         shade = np.where(valid, 220 - 180 * np.clip(small / obstacles.MAX_DEPTH, 0, 1), 12).astype(np.uint8)
-        view = np.stack([shade] * 3, axis=2)
-        if marks is not None:
+        depth = np.stack([shade] * 3, axis=2)
+        color = self.color
+        # The camera's own colour image, aligned with the depth; a wrong-size frame is skipped.
+        if color is not None and (color.encoding not in ('rgb8', 'bgr8')
+                                  or (color.height, color.width) != image.shape):
+            color = None
+        if color is not None:
+            rows = np.frombuffer(color.data, dtype=np.uint8).reshape(color.height, color.step)
+            color = rows[:, :color.width * 3].reshape(color.height, color.width, 3)[:, :, ::-1 if color.encoding == 'bgr8' else 1]
+            color = color.copy()
+        lane = self.lane()
+        if marks is not None and lane is not None:
             rows, columns = np.nonzero(valid)
-            for mark, colour in zip(marks, ((255, 70, 80), (40, 170, 110))):
-                view[rows[mark], columns[mark]] = colour
-        tmp = self.directory / '.depth.jpg.tmp'
-        Picture.fromarray(view).resize((view.shape[1] * 2, view.shape[0] * 2), Picture.NEAREST).save(
-            str(tmp), format='JPEG', quality=80)
-        os.replace(str(tmp), str(self.directory / 'depth.jpg'))
+            for name, mask in obstacles.lane_marks(*marks, lane).items():
+                y, x = rows[mask], columns[mask]
+                depth[y, x] = COLOURS[name]
+                if color is not None:
+                    strength = {'free': 0.25, 'stop': 0.9}.get(name, 0.5)
+                    tint = np.asarray(COLOURS[name]) * strength
+                    for dy in (0, 1):
+                        for dx in (0, 1):
+                            at = (np.minimum(2 * y + dy, color.shape[0] - 1), np.minimum(2 * x + dx, color.shape[1] - 1))
+                            color[at] = color[at] * (1 - strength) + tint
+        self.save('depth.jpg', Picture.fromarray(depth).resize((depth.shape[1] * 2, depth.shape[0] * 2), Picture.NEAREST))
+        if color is not None:
+            self.save('color.jpg', Picture.fromarray(color))
+
+    def save(self, name, picture):
+        tmp = self.directory / ('.%s.tmp' % name)
+        picture.save(str(tmp), format='JPEG', quality=80)
+        os.replace(str(tmp), str(self.directory / name))
 
     def handle_requests(self):
         for path in sorted(self.requests.glob('*.json')):

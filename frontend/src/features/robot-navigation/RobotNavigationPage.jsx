@@ -210,7 +210,7 @@ export function RobotNavigationPage() {
           {motion?.error && <p className="error-message">{motion.error}</p>}
         </section>
 
-        <DepthPanel depth={depth} locked={locked || Boolean(motion?.running)} busy={busy} run={run} />
+        <DepthPanel depth={depth} gate={status?.gate?.settings} locked={locked || Boolean(motion?.running)} busy={busy} run={run} />
 
         {(error || status?.error) && <p role="alert" className="error-message">{error || status?.error}</p>}
         <p className="mode-detail">Lidar and depth are not safety-rated sensors. The D415 sees only ahead and misses glass, shiny surfaces and objects lower than about 10–15 cm.</p>

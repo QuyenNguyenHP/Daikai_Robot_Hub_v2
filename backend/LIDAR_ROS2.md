@@ -93,8 +93,8 @@ buttons and Teleoperation do not pass through the gate.
   right. Turning stays allowed. The gate can only reduce or zero a component.
   A larger or reversed result, or an exception, ends the stream with a zero
   command.
-- The default distances are front 0.6 m, rear 0.4 m and side 0.3 m, with a
-  0.10 m margin and a 0.40 × 0.60 m footprint. They can be changed on the page
+- The default distances are front 0.5 m, rear 0.4 m and side 0.3 m, with a
+  0.05 m margin and a 0.40 × 0.60 m footprint. They can be changed on the page
   and are kept until the backend restarts.
 
 - **Keep-out zones** (see below) are checked in the same gate, while navigating
@@ -121,6 +121,10 @@ aligned depth image at 10 Hz ([depth_obstacles.py](features/robot_navigation/dep
    not change the memory, which would smear obstacles; the gate still uses them.
 4. **Output.** `/depth_scan` feeds a `depth_layer` in both costmaps. It is separate
    from the lidar layer, whose rays pass above low obstacles and would clear them.
+
+The page shows the RGB and the depth picture with the front corridor of the gate:
+red obstacles are in it and can stop the robot, yellow ones are beside it and are
+only planned around; the white line is the stop distance.
 
 The Hub gate applies the same corridors and stop distances to these obstacles. It
 sends a zero command when the depth is older than 0.6 s, the floor is not

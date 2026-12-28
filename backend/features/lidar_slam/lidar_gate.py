@@ -12,10 +12,10 @@ import math
 
 DEFAULT_SETTINGS = {
     'enabled': True,
-    'front_stop_m': 0.6,
+    'front_stop_m': 0.5,
     'rear_stop_m': 0.4,
     'side_stop_m': 0.3,
-    'margin_m': 0.10,
+    'margin_m': 0.05,
     'footprint_front_m': 0.20,
     'footprint_rear_m': 0.20,
     'footprint_half_width_m': 0.30,

@@ -176,6 +176,17 @@ def classify(base, box=(0.23, 0.23, 0.33)):
     return obstacle, floor
 
 
+def lane_marks(base, obstacle, floor, lane):
+    """Masks for the pictures: in the front corridor of the gate or beside it.
+
+    Only `ahead` can stop the robot; Nav2 plans around `beside`.
+    """
+    x, y = base[:, 0], base[:, 1]
+    inside = (x > lane['front']) & (np.abs(y) <= lane['half_width'])
+    return {'ahead': obstacle & inside, 'beside': obstacle & ~inside, 'free': floor & inside,
+            'stop': inside & floor & (np.abs(x - lane['stop']) < 0.015)}
+
+
 def cells(xy, minimum):
     """Integer grid cells holding at least `minimum` points."""
     if not len(xy):

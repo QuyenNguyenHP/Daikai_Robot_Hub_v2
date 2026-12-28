@@ -5,6 +5,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import Mock
 
+from backend.features.lidar_slam.lidar_gate import DEFAULT_SETTINGS
 from backend.features.robot_navigation.depth_monitor import DepthMonitor
 
 NORMAL = [0.0, -0.8660254, -0.5]
@@ -46,7 +47,10 @@ class DepthMonitorTests(unittest.TestCase):
 
     def test_prepare_removes_the_frame_of_an_earlier_session(self):
         (self.root / 'depth.json').write_text('{}')
-        self.monitor.prepare()
+        self.monitor.prepare(DEFAULT_SETTINGS)
+        lane = json.loads((self.root / 'depth_lane.json').read_text())
+        self.assertAlmostEqual(lane['half_width'], 0.35)
+        self.assertAlmostEqual(lane['stop'], 0.7)
         self.assertFalse((self.root / 'depth.json').exists())
         self.assertTrue((self.root / 'depth_requests').is_dir())
 
