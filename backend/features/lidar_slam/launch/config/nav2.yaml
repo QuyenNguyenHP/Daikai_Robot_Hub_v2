@@ -83,7 +83,7 @@ controller_server:
     progress_checker:
       plugin: nav2_controller::SimpleProgressChecker
       required_movement_radius: 0.3
-      # The Hub turns in place to the right only: up to a full turn (~9 s) or two.
+      # Longer than turns in place and a wait at an obstacle that moves away.
       movement_time_allowance: 30.0
     goal_checker:
       plugin: nav2_controller::SimpleGoalChecker
@@ -98,7 +98,7 @@ controller_server:
     # yaw rate at ~0 (navigation trace, 2026-12-24) while turning in
     # place at 1.0 rad/s works. So the speeds are 0.4 m/s (also the minimum) and 1.0 rad/s.
     # The Hub clamps again to the page limits (at most 0.5 m/s and 1.0 rad/s).
-    # Foxy RPP caps each new command at measured speed (rf2o /odom) + accel * 0.1 s.
+    # Foxy RPP caps each new command at measured speed (/odom) + accel * 0.1 s.
     # The R1 does not step below ~0.1 m/s, so a small accel keeps the measured
     # speed at 0 and the command stuck at that first step (0.05 m/s with 0.5).
     # The accel limits are therefore high enough (1.0 m/s and 2.0 rad/s per

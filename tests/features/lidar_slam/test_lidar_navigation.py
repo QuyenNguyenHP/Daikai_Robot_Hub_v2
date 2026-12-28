@@ -15,7 +15,7 @@ from backend.features.lidar_slam.drawn_path import PathError
 from backend.features.lidar_slam.navigation import (
     ZERO,
     NavigationError,
-    ObstacleTurn,
+    TurnControl,
     RobotNavigationService,
     command_from,
 )
@@ -386,12 +386,10 @@ class NavigationTests(unittest.TestCase):
         self.assertEqual(command_from({'cmd_vel': {'vx': float('nan'), 'wz': 0, 'age_s': 0}})[0], ZERO)
         self.assertEqual(command_from({})[0], ZERO)
 
-    def test_in_place_turns_are_always_to_the_right(self):
-        def command(vx, wz):
-            return command_from({'cmd_vel': {'vx': vx, 'vy': 0, 'wz': wz, 'age_s': 0.1}})[0]
-        self.assertEqual(command(0.0, 0.9), (0.0, 0.0, -0.9))
-        self.assertEqual(command(0.0, -0.9), (0.0, 0.0, -0.9))
-        self.assertEqual(command(0.4, 0.3), (0.4, 0.0, 0.3))    # curves follow the path
+    def test_in_place_turns_keep_the_side_nav2_asks_for(self):
+        for vx, wz in ((0.0, 0.9), (0.0, -0.9), (0.4, 0.3)):
+            command = {'cmd_vel': {'vx': vx, 'vy': 0, 'wz': wz, 'age_s': 0.1}}
+            self.assertEqual(command_from(command)[0], (vx, 0.0, wz))
 
     def lidar(self, **status):
         lidar = Mock()
@@ -528,7 +526,8 @@ class NavigationTests(unittest.TestCase):
         return outputs
 
     def test_bending_plan_turns_in_place_at_an_obstacle(self):
-        self.assertEqual(self.session_outputs({'vx': 0.4, 'wz': 0.3}, True), [(0.0, 0.0, -0.9)])
+        self.assertEqual(self.session_outputs({'vx': 0.4, 'wz': 0.3}, True), [(0.0, 0.0, 0.9)])
+        self.assertEqual(self.session_outputs({'vx': 0.4, 'wz': -0.3}, True), [(0.0, 0.0, -0.9)])
         self.assertEqual(self.session_outputs({'vx': 0.4, 'wz': 0.3}, False), [(0.4, 0.0, 0.3)])
         # Straight on: wait, the robot must not start to spin.
         self.assertEqual(self.session_outputs({'vx': 0.4, 'wz': 0.02}, True), [ZERO])
@@ -539,14 +538,35 @@ class NavigationTests(unittest.TestCase):
         # The planner may still find a way: keep approaching while the front is clear.
         self.assertEqual(self.session_outputs({'vx': 0.4, 'wz': 0.0}, False, detour='blocked'), [(0.4, 0.0, 0.0)])
 
-    def test_turning_away_ends_after_about_one_turn(self):
-        turn = ObstacleTurn(0.9)
+    def test_turning_away_ends_after_about_half_a_turn(self):
+        turn = TurnControl(0.9)
         outputs = [turn.apply((0.4, 0.0, 0.3), True, False, 0.1)[0] for _ in range(100)]
-        self.assertEqual(outputs[0], (0.0, 0.0, -0.9))
+        self.assertEqual(outputs[0], (0.0, 0.0, 0.9))
         self.assertEqual(outputs[-1], ZERO)
-        self.assertAlmostEqual(sum(v != ZERO for v in outputs) * 0.09, 2.2 * 3.1416, delta=0.2)
+        self.assertAlmostEqual(sum(v != ZERO for v in outputs) * 0.09, 1.1 * 3.1416, delta=0.2)
+        # One free step is no progress; 0.3 m is.
         self.assertEqual(turn.apply((0.4, 0.0, 0.3), False, False, 0.1)[0], (0.4, 0.0, 0.3))
-        self.assertEqual(turn.apply((0.4, 0.0, 0.3), True, False, 0.1)[0], (0.0, 0.0, -0.9))
+        self.assertEqual(turn.apply((0.4, 0.0, 0.3), True, False, 0.1)[0], ZERO)
+        for _ in range(8):
+            turn.apply((0.4, 0.0, 0.0), False, False, 0.1)
+        self.assertEqual(turn.apply((0.4, 0.0, 0.3), True, False, 0.1)[0], (0.0, 0.0, 0.9))
+
+    def test_flickering_side_does_not_stop_a_turn(self):
+        turn = TurnControl(1.0)
+        outputs = [turn.apply((0.0, 0.0, 1.0 if i % 2 else -1.0), False, False, 0.05)[0] for i in range(15)]
+        self.assertEqual(set(outputs), {(0.0, 0.0, -1.0)})
+        # Later the other side is taken, for example after turning past the heading.
+        for _ in range(4):
+            last = turn.apply((0.0, 0.0, 1.0), False, False, 0.05)[0]
+        self.assertEqual(last, (0.0, 0.0, 1.0))
+
+    def test_session_ends_when_the_robot_only_turns(self):
+        turn = TurnControl(1.0)
+        with self.assertRaises(NavigationError):
+            for i in range(200):       # right and left again with single free steps, as on 2026-12-28
+                turn.apply((0.0, 0.0, 1.0 if i // 40 % 2 else -1.0), False, False, 0.05)
+                if i % 60 == 0:
+                    turn.apply((0.4, 0.0, 0.2), False, False, 0.05)
 
     def test_camera_is_reserved_for_the_session_only(self):
         for failure in (None, Ros2LidarError('No answer'), PathError('wall')):

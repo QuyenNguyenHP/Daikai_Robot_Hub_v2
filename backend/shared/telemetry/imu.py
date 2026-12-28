@@ -16,6 +16,7 @@ class RobotIMUService(RobotBatteryService):
     def __init__(self, network_interface=None, topic=None):
         super().__init__(network_interface, topic or os.getenv("UNITREE_IMU_TOPIC", "rt/lowstate"))
         self._arm_sample = None
+        self.on_heading = None      # called with the heading (rad) from the 20 Hz telemetry thread
 
     def _message_type(self):
         from unitree_sdk2py.idl.unitree_hg.msg.dds_ import LowState_
@@ -52,6 +53,8 @@ class RobotIMUService(RobotBatteryService):
             self._message_count += 1
             self._state = "connected"
             self._error = None
+        if self.on_heading is not None:
+            self.on_heading(float(imu.rpy[2]))
 
     def status(self):
         result = super().status()

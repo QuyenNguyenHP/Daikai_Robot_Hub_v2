@@ -140,9 +140,26 @@ class MemoryTests(unittest.TestCase):
 
     def test_old_cells_expire(self):
         memory = depth.ObstacleMemory()
-        memory.update(self.BOX, np.empty((0, 2)), (0, 0, 0), 0.0)
-        memory.update(np.empty((0, 2)), np.empty((0, 2)), (0, 0, 0), depth.MEMORY_S + 1)
+        nothing = np.empty((0, 2))
+        memory.update(self.BOX, nothing, (0, 0, 0), 0.0)
+        # Close to the robot a low obstacle is below the picture: kept longer.
+        near = (float(self.BOX[:, 0].min()) - 0.4, 0, 0)
+        memory.update(nothing, nothing, near, depth.MEMORY_S + 1)
+        self.assertGreater(len(memory.points(near)), 0)
+        memory.update(nothing, nothing, near, depth.NEAR_MEMORY_S + 1)
+        self.assertEqual(len(memory.points(near)), 0)
+        memory.update(self.BOX + [1.5, 0], nothing, (0, 0, 0), 40.0)
+        memory.update(nothing, nothing, (0, 0, 0), 40.0 + depth.MEMORY_S + 1)
         self.assertEqual(len(memory.points((0, 0, 0))), 0)
+
+    def test_fast_turn_does_not_smear_the_memory(self):
+        memory = depth.ObstacleMemory()
+        for i in range(20):
+            memory.update(self.BOX, np.empty((0, 2)), (0, 0, -0.1 * i), 0.1 * i)
+        once = len(depth.cells(self.BOX, depth.CELL_POINTS))
+        self.assertLessEqual(len(memory.points((0, 0, 0), 9)), once)
+        memory.update(self.BOX, np.empty((0, 2)), (0, 0, -1.92), 2.0)      # slow again
+        self.assertGreater(len(memory.points((0, 0, 0), 9)), once)
 
     def test_scan_bearing_is_counter_clockwise_from_forward(self):
         scan = depth.virtual_scan([[0.0, 1.0]])

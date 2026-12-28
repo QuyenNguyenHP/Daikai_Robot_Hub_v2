@@ -23,11 +23,21 @@ default 42, localhost only). The Unitree backend process does not import
 
 | Process | Started by | Content |
 | --- | --- | --- |
-| `driver` | Start lidar | [lidar.launch.py](features/lidar_slam/launch/lidar.launch.py): `sllidar_node` → `/scan`, static TF `base_link → laser`, `rf2o_laser_odometry` (`/scan_filtered` → `/odom`, TF `odom → base_link`) |
+| `driver` | Start lidar | [lidar.launch.py](features/lidar_slam/launch/lidar.launch.py): `sllidar_node` → `/scan`, static TF `base_link → laser`, `rf2o_laser_odometry` (`/scan_filtered` → `/odom_rf2o`) |
 | `worker` | Start lidar | [features/lidar_slam/worker.py](features/lidar_slam/worker.py): `/scan` → `/scan_filtered` (self-filter), scan/pose/map/plan/cmd_vel to `/dev/shm`, requests from the backend |
 | `slam` | Start mapping | [mapping.launch.py](features/lidar_slam/launch/mapping.launch.py): `slam_toolbox` online async (`map → odom`, `/map`) |
 | `slam` | Load map | [navigation.launch.py](features/lidar_slam/launch/navigation.launch.py): `map_server` (clean map, `/map`) + `amcl` (`map → odom`), `nav_map_server` (map with keep-out zones, `/nav_map`, read by the global costmap), `controller_server` (Regulated Pure Pursuit), `planner_server` (NavFn), `recoveries_server` (Wait only), `bt_navigator`, lifecycle managers |
 | `depth` | Load map | [depth_worker.py](features/robot_navigation/depth_worker.py): aligned D415 depth → `/depth_scan` for the costmaps, obstacles and picture to `/dev/shm` |
+
+**Odometry.** rf2o's heading lags in a fast turn and it reports a movement that did
+not happen: in the trace of 2026-12-28 the map pose moved about 0.6 m while the
+robot turned on the spot. The worker therefore combines it with the robot IMU
+([imu_odometry.py](features/lidar_slam/imu_odometry.py)) and publishes `/odom` and
+`odom → base_link`: heading from the IMU, distance from rf2o. The position is held
+while a navigation session has commanded no translation for 0.7 s. The backend
+writes the IMU headings it already reads at 20 Hz to `imu.json`; there is no
+extra DDS reader. Without IMU samples rf2o is used alone and the page says so
+(`odometry` in the status: `imu` or `lidar`).
 
 **Self-filter.** The worker sets returns inside the robot box to infinity
 before SLAM, amcl and the costmaps see the scan. The default box is the gate
@@ -106,7 +116,9 @@ aligned depth image at 10 Hz ([depth_obstacles.py](features/robot_navigation/dep
 2. **Obstacles** are points more than 10 cm (14.5 cm at 3 m) above the floor and
    below 1.5 m, within 3 m, with at least 4 points in a 5 cm cell.
 3. **Memory.** A low obstacle leaves the picture before the robot reaches it. Its
-   cells are kept in `odom` until the camera sees floor there again, or for 30 s.
+   cells are kept in `odom` until the camera sees floor there again, or for 15 s
+   (30 s within 1 m of the robot). Frames taken in a turn faster than 0.5 rad/s do
+   not change the memory, which would smear obstacles; the gate still uses them.
 4. **Output.** `/depth_scan` feeds a `depth_layer` in both costmaps. It is separate
    from the lidar layer, whose rays pass above low obstacles and would clear them.
 
@@ -214,13 +226,16 @@ for a goal.
 
 **At an obstacle.** The gate zeroes `vx` when the front corridor is blocked, and
 the R1 ignores the small `wz` of a curve. When the plan bends, the Hub therefore
-turns the robot in place (to the right, at most about one turn) until the front is
-clear. When the plan goes straight on, or there is no way around, it stands still.
+turns the robot in place towards the bend, at most about half a turn, until the
+front is clear. When the plan goes straight on, or there is no way around, it
+stands still.
 
-**Right turns only.** When `vx` is 0 the Hub always sends `wz` negative
-(clockwise), so a small correction to the left becomes almost a full turn to the
-right. While driving, the robot still curves both ways to follow the path. In the
-trace, `nav2` keeps Nav2's sign and `command` has the forced one.
+**Turns in place** go to the side Nav2 asks for. A new turn keeps its side for
+0.8 s, because Nav2's sign flickers while the target is almost behind the robot.
+The session ends with an error when the robot has turned one and a half times
+without driving 0.3 m. Until 2026-12-28 the Hub always turned right; a small
+correction to the left became almost a full turn, and at an obstacle the robot
+kept spinning.
 
 **Goal tolerance.** A goal is reached within 0.35 m and 0.2 rad (11°). The R1
 coasts about 0.25 m after the forward command drops to 0. With a 0.25 m
@@ -321,6 +336,7 @@ python3 -m unittest discover -s tests -p test_lidar_navigation.py
 python3 -m unittest discover -s tests -p test_keepout_maps.py
 python3 -m unittest discover -s tests -p test_drawn_path.py
 python3 -m unittest discover -s tests -p test_scan_matching.py
+python3 -m unittest discover -s tests -p test_imu_odometry.py
 python3 -m unittest discover -s tests -p test_depth_obstacles.py
 python3 -m unittest discover -s tests -p test_depth_monitor.py
 ```

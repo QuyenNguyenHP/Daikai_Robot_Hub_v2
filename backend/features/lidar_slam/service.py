@@ -42,6 +42,8 @@ ZONE_POSE_MAX_AGE_S = 1.0
 LIDAR_YAW_DEFAULT = math.pi / 2
 # Self-filter box margin beyond the gate footprint (metres).
 SELF_FILTER_MARGIN = 0.03
+IMU_ROWS = 40              # 2 s at the 20 Hz telemetry rate
+COAST_S = 0.7              # the R1 coasts about this long after vx drops to 0
 # ros2 launch reports a node that crashed; SIGINT/SIGTERM exits are normal stops.
 NODE_DIED = re.compile(r'\[ERROR\] \[([\w.-]+)\]: process has died \[pid (\d+), exit code (-?\d+)')
 NORMAL_EXIT_CODES = {0, -2, -15, 130, 143}
@@ -104,6 +106,10 @@ class Ros2LidarService:
         self._zones = []          # keep-out zones of the active navigation map (gate lock)
         self._node_crash = None   # first ROS node of the SLAM/Nav2 launch that crashed
         self._cache = {}
+        self._imu_rows = deque(maxlen=IMU_ROWS)
+        self._translated_at = 0.0
+        # (vx, vy, wz) last sent by a navigation session, None without one (set at startup).
+        self.sent_velocity = lambda: None
         self.python = os.getenv('R1_ROS_PYTHON', '/usr/bin/python3')
         self.workspace = Path(os.path.expanduser(os.getenv('R1_LIDAR_WS', '~/ros2_lidar_ws'))) / 'install'
         self.serial_port = os.getenv('R1_LIDAR_SERIAL_PORT') or default_serial_port()
@@ -764,6 +770,28 @@ class Ros2LidarService:
         self.set_initial_pose(result['x'], result['y'], result['yaw'])
         return result
 
+    def record_imu(self, heading):
+        """Hand one IMU heading (rad) to the worker's odometry.
+
+        Called from the 20 Hz telemetry thread: takes no lifecycle lock and sends
+        nothing. The position is held while a session commands no translation.
+        """
+        now = time.monotonic()
+        sent = self.sent_velocity()
+        if sent is None or sent[0] or sent[1]:
+            self._translated_at = now
+        self._imu_rows.append((round(now, 4), round(heading, 5), now - self._translated_at > COAST_S))
+        directory = self._directory
+        if directory is None:
+            return
+        try:
+            path = Path(directory.name) / 'imu.json'
+            tmp = path.with_name('.imu.json.tmp')
+            tmp.write_text(json.dumps({'rows': list(self._imu_rows)}, separators=(',', ':')))
+            os.replace(str(tmp), str(path))
+        except OSError:            # directory just removed at shutdown
+            pass
+
     def navigation_active(self):
         """Lock-free check for the 20 Hz navigation loop."""
         return (self._mode == 'navigation' and self._alive('driver') and self._alive('worker')
@@ -817,6 +845,7 @@ class Ros2LidarService:
             'gate': dict(self.gate_state(), settings=settings, last=last_gate),
             'depth': self.depth.status(settings, include_points),
             'pose': pose or None,
+            'odometry': self._read_json('worker.json').get('odometry'),
             'map': self._read_json('map.json') or None,
             'navigation': self.navigation(),
             'localization': localization,

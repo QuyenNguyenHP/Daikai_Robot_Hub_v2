@@ -47,6 +47,9 @@ async def lifespan(app: FastAPI):
     app.state.robot_navigation = RobotNavigationService(app.state.ros2_lidar, app.state.robot_control,
                                                         imu=app.state.robot_imu.status,
                                                         camera=app.state.ros2_camera)
+    # The lidar odometry takes its heading from the IMU samples already read for the UI.
+    app.state.ros2_lidar.sent_velocity = app.state.robot_navigation.sent_velocity
+    app.state.robot_imu.on_heading = app.state.ros2_lidar.record_imu
     app.state.robot_battery.start()
     app.state.robot_imu.start()
     try:

@@ -7,7 +7,9 @@ camera height, so the height of a camera point p is normal . p + height.
 
 The camera sits on the head: a low obstacle leaves the picture before the robot
 reaches it. ObstacleMemory therefore keeps obstacle cells, and frees a cell only
-when the camera sees the floor there again, or after MEMORY_S.
+when the camera sees the floor there again, or after MEMORY_S (NEAR_MEMORY_S close to the
+robot). Frames taken in a fast turn do not change the memory: a small error in
+time or heading would smear every obstacle.
 """
 import math
 
@@ -25,7 +27,10 @@ FLOOR_BAND = 0.05
 CELL_M = 0.05
 CELL_POINTS = 4            # fewer points in a cell are treated as depth noise
 FLOOR_POINTS = 4
-MEMORY_S = 30.0
+MEMORY_S = 15.0
+NEAR_MEMORY_S = 30.0       # within NEAR_M, where a low obstacle is below the picture
+NEAR_M = 1.0
+MAX_MEMORY_TURN = 0.5      # rad/s
 MIN_VALID_RATIO = 0.10     # below this the camera is covered or against a wall
 MAX_TILT_CORRECTION = math.radians(6)
 MAX_HEIGHT_CORRECTION = 0.08
@@ -197,17 +202,25 @@ class ObstacleMemory:
 
     def __init__(self):
         self.seen = {}
+        self.last = None           # (time, yaw) of the last frame
 
     def update(self, obstacle_xy, floor_xy, pose, now):
-        """Add one frame (base_link points) taken at robot `pose` in odom."""
+        """Add one frame (base_link points) taken at time `now` and robot `pose` in odom."""
+        last, self.last = self.last, (now, pose[2])
+        for cell, at in list(self.seen.items()):
+            near = math.hypot((cell[0] + 0.5) * CELL_M - pose[0], (cell[1] + 0.5) * CELL_M - pose[1]) < NEAR_M
+            if now - at > (NEAR_MEMORY_S if near else MEMORY_S):
+                del self.seen[cell]
+        if last is not None:
+            turn = abs(math.atan2(math.sin(pose[2] - last[1]), math.cos(pose[2] - last[1])))
+            if turn > MAX_MEMORY_TURN * (now - last[0]):
+                return
         marked = {tuple(c) for c in cells(transform(obstacle_xy, pose), CELL_POINTS).tolist()}
         for cell in cells(transform(floor_xy, pose), FLOOR_POINTS).tolist():
             if tuple(cell) not in marked:
                 self.seen.pop(tuple(cell), None)
         for cell in marked:
             self.seen[cell] = now
-        for cell in [c for c, at in self.seen.items() if now - at > MEMORY_S]:
-            del self.seen[cell]
 
     def points(self, pose, reach=MAX_RANGE + 0.5):
         """Remembered cell centres in base_link at robot `pose`, within `reach`."""

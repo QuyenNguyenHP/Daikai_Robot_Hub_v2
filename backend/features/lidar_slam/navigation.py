@@ -33,7 +33,10 @@ MAX_TURN = 1.0
 GOAL_TIMEOUT_SECONDS = 600.0
 TRACE_PERIOD = 0.2
 BEND_TURN = 0.1           # rad/s: below this Nav2 goes straight on
-MAX_OBSTACLE_TURN = 2.2 * math.pi
+MAX_OBSTACLE_TURN = 1.1 * math.pi
+MAX_TOTAL_TURN = 3 * math.pi
+PROGRESS_M = 0.3
+TURN_HOLD_S = 0.8
 TRACE_SAMPLES = 3000      # 10 minutes at 5 Hz
 FINAL_STATES = {'SUCCEEDED', 'ABORTED', 'REJECTED', 'PREEMPTED', 'RECALLED', 'LOST', 'CANCELLED'}
 
@@ -46,32 +49,57 @@ def clamp(value, limit):
     return max(-limit, min(limit, value))
 
 
-class ObstacleTurn:
-    """Turn in place when the plan bends but the front corridor is blocked.
+class TurnControl:
+    """In-place turns of one session: their direction, and an end to turning.
 
-    The gate would zero vx and leave only the small wz of a curve, which the R1
-    ignores, so the robot would stand still in front of the obstacle. It turns
-    at most about once around, and not at all when there is no way around.
+    * At a blocked front corridor the gate would zero vx and leave only the small
+      wz of a curve, which the R1 ignores. When the plan bends there, the robot
+      turns in place to the side of the bend, at most about half a turn.
+    * With the target almost behind the robot Nav2's sign flickers. A new turn
+      keeps its direction for TURN_HOLD_S.
+    * The session ends when the robot has turned MAX_TOTAL_TURN without driving
+      PROGRESS_M in between.
     """
 
     def __init__(self, max_turn):
         self.max_turn = max_turn
-        self.turned = 0.0
+        self.turned = 0.0            # rad since the last progress
+        self.away = 0.0              # part of it at an obstacle
+        self.driven = 0.0
+        self.direction = 0.0
+        self.held = 0.0
 
     def apply(self, velocity, blocked, no_way, dt):
         """(velocity, label or None) for one command."""
         vx, _, wz = velocity
-        if vx > 0 and not blocked:
-            self.turned = 0.0
+        in_place = abs(vx) < 1e-3
+        label = None
+        if not in_place and not blocked:
+            self.direction = 0.0
+            self.driven += vx * dt
+            if self.driven >= PROGRESS_M:
+                self.turned = self.away = self.driven = 0.0
             return velocity, None
-        if no_way and (blocked or vx == 0):
+        if no_way:
             return ZERO, 'Waiting: no way around the obstacle'
-        if not blocked or vx <= 0:
+        if not in_place:
+            if abs(wz) < BEND_TURN or self.away > MAX_OBSTACLE_TURN:
+                self.direction = 0.0
+                return ZERO, 'Waiting: obstacle ahead'
+            wz = math.copysign(self.max_turn, wz)
+            self.away += self.max_turn * dt
+            label = 'Turning away from an obstacle'
+        if abs(wz) < 1e-3:
             return velocity, None
-        if abs(wz) < BEND_TURN or self.turned > MAX_OBSTACLE_TURN:
-            return ZERO, 'Waiting: obstacle ahead'
-        self.turned += self.max_turn * dt
-        return (0.0, 0.0, -self.max_turn), 'Turning away from an obstacle'
+        if wz * self.direction <= 0 and (not self.direction or self.held >= TURN_HOLD_S):
+            self.direction, self.held = math.copysign(1.0, wz), 0.0
+        self.held += dt
+        wz = math.copysign(wz, self.direction)
+        self.turned += abs(wz) * dt
+        if self.turned > MAX_TOTAL_TURN:
+            raise NavigationError('The robot turned one and a half times without getting ahead. '
+                                  'Check the position on the map and the obstacles, then start again.')
+        return (0.0, 0.0, wz), label
 
 
 def command_from(navigation, *, now_age_limit=CMD_VEL_MAX_AGE, max_linear=MAX_LINEAR, max_turn=MAX_TURN):
@@ -88,11 +116,6 @@ def command_from(navigation, *, now_age_limit=CMD_VEL_MAX_AGE, max_linear=MAX_LI
         return ZERO, 'Stopped: move_base velocity stale'
     # Lateral velocity is not used: the planner is configured non-holonomic.
     vx, wz = clamp(vx, max_linear), clamp(wz, max_turn)
-    # In place, always turn right (clockwise, wz < 0), even when left is shorter.
-    # Nav2 recomputes the heading error each cycle, so it still ends at the
-    # heading. While driving, wz keeps its sign: the robot must follow the path.
-    if abs(vx) < 1e-3:
-        wz = -abs(wz)
     return (vx, 0.0, wz), 'Following plan'
 
 
@@ -254,10 +277,17 @@ class RobotNavigationService:
             return dict(self._trace_info, state=self._state, error=self._error, result=self._result,
                         samples=list(self._trace))
 
+    def sent_velocity(self):
+        """Velocity last sent by the running session, None without a session."""
+        thread = self._thread
+        if thread is None or not thread.is_alive():
+            return None
+        return self.controller.last_stream_velocity
+
     def _run(self, max_linear, max_turn):
         started = time.monotonic()
         last_sample = [-TRACE_PERIOD]
-        obstacle_turn = ObstacleTurn(max_turn)
+        turns = TurnControl(max_turn)
 
         def target(dt):
             with self._lock:
@@ -281,7 +311,7 @@ class RobotNavigationService:
                 return None
             velocity, label = command_from(navigation, max_linear=max_linear, max_turn=max_turn)
             if velocity != ZERO:
-                velocity, waiting = obstacle_turn.apply(
+                velocity, waiting = turns.apply(
                     velocity, velocity[0] > 0 and self.lidar.front_blocked() is True,
                     navigation.get('detour') == 'blocked', dt)
                 label = waiting or label

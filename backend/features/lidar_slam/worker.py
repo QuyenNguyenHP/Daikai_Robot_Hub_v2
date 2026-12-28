@@ -5,6 +5,8 @@ never in the Unitree backend process. It never sends robot commands.
 
   /scan -> /scan_filtered   returns inside the robot footprint (head, arms,
                             body) are removed before SLAM, amcl and costmaps
+  /odom_rf2o -> /odom, TF   laser odometry with the heading of the robot IMU
+                            (imu.json, written by the backend)
   scan.json                 newest scan as base_link points, one per degree
   pose.json                 map -> base_link at 10 Hz
   map.png / map.json        newest /map at most once per second
@@ -25,10 +27,10 @@ import numpy as np
 import rclpy
 from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import PoseWithCovarianceStamped, Twist
-from geometry_msgs.msg import PoseStamped
+from geometry_msgs.msg import PoseStamped, TransformStamped
 from nav2_msgs.action import ComputePathToPose, FollowPath, NavigateToPose
 from nav2_msgs.srv import LoadMap
-from nav_msgs.msg import OccupancyGrid
+from nav_msgs.msg import OccupancyGrid, Odometry
 from nav_msgs.msg import Path as NavPath
 from PIL import Image
 from rclpy.action import ActionClient
@@ -37,8 +39,10 @@ from rclpy.qos import DurabilityPolicy, HistoryPolicy, QoSProfile, ReliabilityPo
 from rclpy.time import Time
 from sensor_msgs.msg import LaserScan
 from tf2_ros.buffer import Buffer
+from tf2_ros.transform_broadcaster import TransformBroadcaster
 from tf2_ros.transform_listener import TransformListener
 
+from backend.features.lidar_slam.imu_odometry import ImuOdometry
 from backend.features.lidar_slam.path_follower import PathFollower
 from backend.features.robot_navigation import detour
 from backend.features.robot_navigation.depth_obstacles import transform
@@ -128,6 +132,8 @@ class LidarBridge(Node):
         self.box = box
         self.tf = Buffer()
         self.listener = TransformListener(self.tf, self)
+        self.broadcaster = TransformBroadcaster(self)
+        self.odometry = ImuOdometry()
         self.grid = None
         self.grid_pending = False
         self.last_map_write = 0.0
@@ -156,6 +162,8 @@ class LidarBridge(Node):
         self.planner_client = ActionClient(self, ComputePathToPose, 'compute_path_to_pose')
         self.nav_map_loader = self.create_client(LoadMap, '/nav_map_server/load_map')
         self.create_subscription(LaserScan, '/scan', self.on_scan, SENSOR_QOS)
+        self.odom = self.create_publisher(Odometry, '/odom', 5)
+        self.create_subscription(Odometry, '/odom_rf2o', self.on_odometry, 5)
         self.create_subscription(OccupancyGrid, '/map', self.on_map, MAP_QOS)
         self.create_subscription(Twist, '/cmd_vel', self.on_cmd_vel, 1)
         self.create_subscription(NavPath, '/plan', self.on_plan, 1)
@@ -200,6 +208,29 @@ class LidarBridge(Node):
             'hz': round(self.scan_hz, 2),
             'points': np.round(np.stack((x[chosen], y[chosen]), axis=1), 3).tolist(),
         })
+
+    def on_odometry(self, message):
+        stamp = message.header.stamp
+        age = self.get_clock().now().nanoseconds * 1e-9 - (stamp.sec + stamp.nanosec * 1e-9)
+        try:
+            rows = json.loads((self.directory / 'imu.json').read_text())['rows']
+        except (OSError, ValueError, KeyError, TypeError):
+            rows = []                  # rf2o alone until the backend sends IMU samples
+        laser = message.pose.pose
+        pose = self.odometry.update(time.monotonic() - age,
+                                    (laser.position.x, laser.position.y, yaw_of(laser.orientation)), rows)
+        if pose is None:
+            return
+        x, y, yaw = pose
+        message.header.frame_id, message.child_frame_id = 'odom', 'base_link'
+        self.pose_message({'x': x, 'y': y, 'yaw': yaw}, laser)
+        message.twist.twist.linear.x, message.twist.twist.angular.z = self.odometry.velocity
+        self.odom.publish(message)
+        moved = TransformStamped()
+        moved.header, moved.child_frame_id = message.header, 'base_link'
+        moved.transform.translation.x, moved.transform.translation.y = x, y
+        moved.transform.rotation = laser.orientation
+        self.broadcaster.sendTransform(moved)
 
     def on_map(self, grid):
         self.grid = grid
@@ -262,7 +293,8 @@ class LidarBridge(Node):
                 'origin_y': origin.position.y, 'origin_yaw': yaw_of(origin.orientation), 'updated_at': now})
         self.update_path(now)
         self.handle_requests()
-        atomic_json(self.directory / 'worker.json', {'updated_at': now, 'pid': os.getpid()})
+        atomic_json(self.directory / 'worker.json', {'updated_at': now, 'pid': os.getpid(),
+                                                       'odometry': self.odometry.source})
 
     # --- drawn path -------------------------------------------------------------
     def map_to_odom(self):

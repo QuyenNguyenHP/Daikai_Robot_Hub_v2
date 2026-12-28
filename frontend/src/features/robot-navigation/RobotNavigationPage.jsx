@@ -122,6 +122,7 @@ export function RobotNavigationPage() {
             <Check ready={scanFresh} label="Lidar" detail={status?.configuration_error || (lidarRunning && !scanFresh ? 'Waiting for the scan' : null)}>
               {!lidarRunning && <button className="button primary" disabled={locked || !status?.configured} onClick={() => run('start', startLidar)}>Start</button>}
             </Check>
+            <Check ready={lidarRunning && status?.odometry === 'imu'} label="Robot IMU" detail={!lidarRunning ? 'Used once the lidar runs' : status?.odometry === 'imu' ? null : 'No heading from the robot: the map position drifts in turns'} />
             <Check ready={cameraReady} label="D415 camera" detail={rgbOnly ? 'Runs without depth: stop it in System Services, then start it here' : camera.status?.active && !cameraReady ? 'Waiting for images' : null}>
               {!camera.status?.active && <button className="button primary" disabled={camera.locked || camera.status?.configured === false} onClick={() => camera.run('camera', () => startRos2Camera(false, 'rgb_depth'))}>Start</button>}
             </Check>
@@ -174,7 +175,7 @@ export function RobotNavigationPage() {
               {pathCheck?.ok && (
                 <>
                   <p className="mode-detail">Path: {pathPoints.length} points, {pathCheck.length_m.toFixed(1)} m from the robot.</p>
-                  {pathCheck.sharp_corners.length > 0 && <p className="error-message">{pathCheck.sharp_corners.length} sharp corner(s), circled in orange: the robot stops there and turns in place, always to the right. A left corner becomes a long right turn. Spread the points out to round it.</p>}
+                  {pathCheck.sharp_corners.length > 0 && <p className="error-message">{pathCheck.sharp_corners.length} sharp corner(s), circled in orange: the robot stops there and turns in place. Spread the points out to round it.</p>}
                   <label className="lidar-heading">Final heading: {toDegrees(pathCheck.poses[pathCheck.poses.length - 1][2])}°{pathYaw === null ? ' (as it arrives)' : ''}
                     <input type="range" min="-180" max="180" step="5" value={toDegrees(pathYaw ?? pathCheck.poses[pathCheck.poses.length - 1][2])} disabled={busy === 'navigate'}
                       onChange={(e) => setPathYaw(toYaw(Number(e.target.value)))} />

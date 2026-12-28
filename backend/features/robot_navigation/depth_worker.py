@@ -180,7 +180,7 @@ class DepthNode(Node):
                 self.waiting.popleft()     # never known: do not guess where it was
                 continue
             self.waiting.popleft()
-            self.memory.update(obstacle, floor, pose, now)
+            self.memory.update(obstacle, floor, pose, received)
         try:
             pose, stamp = self.pose(Time())
         except Exception:
