@@ -5,14 +5,27 @@
 .navigation-checks li.ready > span:first-child { color: var(--ok); }
 .navigation-checks small { color: var(--muted); }
 .navigation-checks .button { padding: 7px 12px; font-size: 12px; }
-.navigation-depth-picture { width: 100%; min-height: 120px; display: block; border: 1px solid var(--panel-border); border-radius: 10px; background: var(--bg); }
 .navigation-forward { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; color: var(--muted); font-size: 12px; }
 .navigation-forward label { display: flex; align-items: center; gap: 10px; }
 .navigation-forward .lidar-input { width: 84px; }
-.navigation-pictures { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
-.navigation-pictures figure { margin: 0; }
-.navigation-pictures figcaption { margin-top: 4px; color: var(--muted); font-size: 12px; }
 .navigation-legend { display: flex; flex-wrap: wrap; gap: 6px 14px; margin: 8px 0; color: var(--muted); font-size: 12px; }
 .navigation-legend i { display: inline-block; width: 10px; height: 10px; margin-right: 6px; border-radius: 2px; }
 .navigation-alert { margin: 12px 0; padding: 12px 14px; border: 1px solid #ff4650; border-radius: 10px; background: rgba(255, 70, 80, 0.16); color: #ffd9dc; font-size: 14px; line-height: 1.45; }
 .navigation-alert strong { display: block; margin-bottom: 2px; color: #fff; font-size: 15px; }
+/* Map and camera side by side, controls below. */
+.lidar-page.navigation-page { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); padding: 0; }
+main:has(> .navigation-page) { max-width: 1800px; padding: 24px clamp(16px, 2vw, 36px) 32px; }
+.navigation-page > .lidar-view-panel { position: static; height: 100%; }
+.navigation-page .lidar-canvas, .navigation-picture { aspect-ratio: 424 / 240; }
+.navigation-picture { width: 100%; max-height: calc(100vh - 260px); display: block; object-fit: contain; border: 1px solid var(--panel-border); border-radius: 10px; background: #050b14; }
+.navigation-picture-frame { position: relative; }
+.navigation-side { position: absolute; bottom: 8%; padding: 10px 12px; border-radius: 8px; background: #ff821e; color: #111; font-size: 26px; line-height: 1; }
+.navigation-side.left { left: 10px; }
+.navigation-side.right { right: 10px; }
+.navigation-side.blocked { background: #ff4650; color: #fff; }
+.navigation-picture-empty { display: grid; place-items: center; padding: 20px; color: var(--muted); text-align: center; }
+.navigation-controls { grid-column: 1 / -1; grid-template-columns: repeat(3, minmax(0, 1fr)); align-items: start; }
+.navigation-controls > p { grid-column: 1 / -1; margin: 0; }
+@media (max-width: 1000px) {
+  .lidar-page.navigation-page, .navigation-controls { grid-template-columns: minmax(0, 1fr); }
+}

@@ -135,6 +135,23 @@ class ServiceGateTests(unittest.TestCase):
         self.assertEqual(ahead(0.49), (0.2, 0.0, 0.3))
         self.assertEqual(ahead(0.55), (0.4, 0.0, 0.3))
 
+    # D415 cells where the robot stood waiting on 2026-12-28, 17:19: a gap of 0.65 m.
+    GAP = [[0.355, 0.324], [0.405, 0.321], [0.425, 0.325], [0.455, 0.319], [0.458, 0.369],
+           [0.618, -0.342], [0.668, -0.344], [0.675, -0.325], [0.718, -0.347]]
+
+    def test_gap_a_little_wider_than_the_body_is_passed_slowly(self):
+        service = self.navigating(points=self.GAP, view={'floor_visible_from_m': 0.52})
+        self.assertEqual(service.autonomous_gate((0.4, 0.0, 0.1)), (0.2, 0.0, 0.1))
+        self.assertFalse(service.front_blocked())
+        self.assertIsNone(service.front_problem())
+        self.assertEqual(service.status()['depth']['obstacle'],
+                         '0.15 m ahead, 0.32 m left of the centre, below the camera view')
+
+    def test_obstacle_in_the_body_width_still_stops_and_is_described(self):
+        service = self.navigating(points=self.GAP + [[0.60, -0.28], [0.60, -0.23]], view={'floor_visible_from_m': 0.52})
+        self.assertEqual(service.autonomous_gate((0.4, 0.0, 0.1)), (0.0, 0.0, 0.1))
+        self.assertEqual(service.front_problem(), 'D415 sees an obstacle 0.40 m ahead, 0.28 m right of the centre')
+
     def test_unusable_depth_stops_navigation(self):
         for frame in ({'captured_at': time.monotonic() - 2}, {'captured_at': 0}, {'calibrated': False},
                       {'pose_ok': False}, {'points': None}, {'error': 'x'}):

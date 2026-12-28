@@ -7,7 +7,7 @@ scan the gate depends on. It never sends robot commands.
   /depth_scan                       remembered obstacles around base_link (costmaps)
   depth.json                        the same obstacles for the Hub gate and page
   depth.jpg, color.jpg              pictures: red obstacle in the front corridor of the
-                                    gate, yellow beside it, green free floor ahead
+                                    gate, orange at its edge, yellow beside it, green free floor ahead
   recorded.json                     with --record (while mapping): low obstacles in the map frame
   depth_requests/ -> depth_acks/    floor calibration, new mount
 """
@@ -41,7 +41,7 @@ POSE_MAX_AGE = 0.6
 PICTURE_PERIOD = 0.4
 RECORD_PERIOD = 1.0
 FLOOR_FRAMES = 3           # frames in a row without free floor before it is reported
-COLOURS = {'free': (40, 170, 110), 'beside': (255, 205, 70), 'ahead': (255, 70, 80), 'stop': (255, 255, 255)}
+COLOURS = {'free': (40, 170, 110), 'beside': (255, 205, 70), 'edge': (255, 130, 30), 'ahead': (255, 70, 80), 'stop': (255, 255, 255)}
 SCAN_RANGE = 3.6
 
 

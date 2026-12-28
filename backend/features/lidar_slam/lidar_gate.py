@@ -9,7 +9,9 @@ cannot stop the robot, and an obstacle a few centimetres wide still can.
 The front stop is short for the lidar (front_stop_m) and longer for the D415
 (depth_front_stop_m), which loses sight of low obstacles close to the robot. With
 a point in the front corridor within SLOW_FRONT_M the robot drives at SLOW_SPEED,
-because it coasts for about 0.7 s after a stop.
+because it coasts for about 0.7 s after a stop. In front only the width of the body
+stops it: a point in the side margin just slows it down, so that it passes a gap
+that is a little wider than the body.
 Points inside the footprint (the robot's own head, arms or body) are ignored.
 """
 import math
@@ -45,6 +47,7 @@ LIMITS = {
 
 SLOW_FRONT_M = 0.5
 SLOW_SPEED = 0.2           # m/s; the R1 does not step below about 0.1 m/s
+GAP_TURN = math.radians(25)
 
 DIRECTIONS = ('front', 'rear', 'left', 'right')
 
@@ -82,7 +85,7 @@ def evaluate(points, settings):
     margin = settings['margin_m']
     corridors = {
         # (axis value beyond the footprint edge, lateral offset, stop distance)
-        'front': lambda x, y: (x - front, abs(y) <= half + margin, settings['front_stop_m']),
+        'front': lambda x, y: (x - front, abs(y) <= half, settings['front_stop_m']),
         'rear': lambda x, y: (-x - rear, abs(y) <= half + margin, settings['rear_stop_m']),
         'left': lambda x, y: (y - half, -rear - margin <= x <= front + margin, settings['side_stop_m']),
         'right': lambda x, y: (-y - half, -rear - margin <= x <= front + margin, settings['side_stop_m']),
@@ -90,25 +93,44 @@ def evaluate(points, settings):
     result = {}
     for name, corridor in corridors.items():
         nearest = None
-        count = near = 0
+        count = 0
+        at = None
         for x, y in points:
             beyond, inside_width, stop = corridor(x, y)
             if not inside_width or beyond <= 0:
                 continue
             if nearest is None or beyond < nearest:
-                nearest = beyond
+                nearest, at = beyond, (x, y)
             if beyond <= stop:
                 count += 1
-            if beyond <= SLOW_FRONT_M:
-                near += 1
         result[name] = {
             'nearest_m': None if nearest is None else round(nearest, 3),
             'points': count,
             'blocked': count >= settings['min_points'],
         }
         if name == 'front':
-            result[name]['slow'] = near >= settings['min_points']
+            wide = [(x, y) for x, y in points if 0 < x - front <= SLOW_FRONT_M and abs(y) <= half + margin]
+            slow = len(wide) >= settings['min_points']
+            result[name]['slow'] = slow
+            if count < settings['min_points']:
+                at = min(wide) if slow else None
+            # Position (base_link) of the obstacle that stops or slows the robot.
+            result[name]['at'] = None if at is None else [round(float(v), 3) for v in at]
+            result[name]['ahead_m'] = None if at is None else round(float(at[0]) - front, 3)
     return result
+
+
+def obstacle_text(directions, visible_from=None):
+    """Where the obstacle in front is, None without one.
+
+    `visible_from`: the camera sees no floor closer than this (base_link x).
+    """
+    front = directions['front']
+    if front['at'] is None:
+        return None
+    x, y = front['at']
+    side = 'in the middle' if abs(y) < 0.1 else '%.2f m %s of the centre' % (abs(y), 'left' if y > 0 else 'right')
+    return '%.2f m ahead, %s%s' % (front['ahead_m'], side, ', below the camera view' if visible_from and x < visible_from else '')
 
 
 def clear_heading(groups, prefer=0.0, limit=math.radians(60)):
@@ -117,20 +139,24 @@ def clear_heading(groups, prefer=0.0, limit=math.radians(60)):
     `groups` are (points, settings) per sensor. A turn away from the side
     `prefer` (the sign of the plan's bend) counts as 20 degrees longer. The turn
     goes a little into the free range, so a small error does not block it again.
-    None when no heading within `limit` is free. In a narrow passage, where none
-    has room to spare, the corridor of the gate itself is enough.
+    None when no heading within `limit` is free. Headings with room to spare come
+    first, then with the side margin free, then, for a small
+    turn into a gap, with only the body width free.
     """
-    found = _clear_heading(groups, prefer, limit, 0.02, 0.05)
-    return found if found is not None else _clear_heading(groups, prefer, limit, 0.0, 0.0)
+    for margin, beside, ahead, most in ((1, 0.02, 0.05, limit), (1, 0.0, 0.0, limit), (0, 0.0, 0.0, GAP_TURN)):
+        found = _clear_heading(groups, prefer, min(limit, most), margin, beside, ahead)
+        if found is not None:
+            return found
+    return None
 
 
-def _clear_heading(groups, prefer, limit, beside, ahead):
+def _clear_heading(groups, prefer, limit, margin, beside, ahead):
     step = math.radians(2)
     count = int(limit / step)
     angles = np.arange(-count, count + 1) * step
     free = np.ones(len(angles), dtype=bool)
     for points, settings in groups:
-        half = settings['footprint_half_width_m'] + settings['margin_m'] + beside
+        half = settings['footprint_half_width_m'] + margin * settings['margin_m'] + beside
         front = settings['footprint_front_m']
         stop = front + settings['front_stop_m'] + ahead
         xy = np.asarray(points, dtype=float).reshape(-1, 2)

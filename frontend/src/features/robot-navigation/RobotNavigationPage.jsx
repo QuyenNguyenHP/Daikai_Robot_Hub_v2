@@ -7,7 +7,7 @@ import { useRos2Session } from '../../shared/hooks/useRos2Session.js'
 import { startRos2Camera } from '../../shared/api/camera.js'
 import { setLidarMode, startLidar } from '../../shared/api/lidar.js'
 import { autoLocalizeLidar, checkPath, setLidarInitialPose, startNavigation, startPath, stopNavigation } from './api.js'
-import { DepthPanel } from './components/DepthPanel.jsx'
+import { CameraView, DepthPanel } from './components/DepthPanel.jsx'
 import { useNavigationSession } from './hooks/useNavigationSession.js'
 
 const toDegrees = (yaw) => Math.round(yaw * 180 / Math.PI)
@@ -104,10 +104,11 @@ export function RobotNavigationPage() {
   const cannotStart = locked || localizing || mode !== 'navigation' || !locomotion || robotMode?.stale || robotMode?.control_busy || !scanFresh || !depth?.ready
 
   return (
-    <div className="lidar-page">
+    <div className="lidar-page navigation-page">
       <section className="panel lidar-view-panel">
         <div className="panel-heading">
           <div><p className="eyebrow">LIDAR MAP + D415 DEPTH</p><h2>{mode === 'navigation' ? `Navigation · ${status?.map_name || ''}` : 'Robot Navigation'}</h2></div>
+          {motion?.running && <button className="button danger" disabled={motion.stop_requested} onClick={() => run('stop-nav', stopNavigation)}>{motion.stop_requested ? 'Stopping…' : 'Stop navigation'}</button>}
           <span className={`status-pill ${motion?.running ? 'live' : ''}`}><i />{!online ? 'Offline' : motion?.running ? 'Driving' : mode === 'navigation' ? 'Map loaded' : 'No map loaded'}</span>
         </div>
         <LidarCanvas status={status} mapImage={mapImage} lowObstacles={lowObstacles} tool={tool} pendingGoal={pendingGoal} drawnPath={{ points: pathPoints, check: pathCheck }} onPick={pick} />
@@ -117,7 +118,9 @@ export function RobotNavigationPage() {
         {mode === 'navigation' && <p className="mode-detail">The robot localizes itself once when the map loads. If the red scan does not line up with the walls, press "Auto localize", or "Set initial pose" by hand.</p>}
       </section>
 
-      <div className="lidar-side">
+      <CameraView depth={depth} />
+
+      <div className="lidar-side navigation-controls">
         <section className="panel lidar-panel">
           <div className="panel-heading"><div><p className="eyebrow">BEFORE DRIVING</p><h2>Sensors & map</h2></div></div>
           <ul className="navigation-checks">

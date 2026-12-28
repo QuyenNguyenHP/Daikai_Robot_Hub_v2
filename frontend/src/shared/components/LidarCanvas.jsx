@@ -72,7 +72,7 @@ export function LidarCanvas({ status, mapImage, lowObstacles, tool, pendingGoal,
         const w = settings.footprint_half_width_m
         const m = settings.margin_m
         const boxes = {
-          front: [[f, w + m], [f + settings.front_stop_m, -(w + m)]],
+          front: [[f, w], [f + settings.front_stop_m, -w]],
           rear: [[-b, w + m], [-b - settings.rear_stop_m, -(w + m)]],
           left: [[f + m, w], [-b - m, w + settings.side_stop_m]],
           right: [[f + m, -w], [-b - m, -w - settings.side_stop_m]],

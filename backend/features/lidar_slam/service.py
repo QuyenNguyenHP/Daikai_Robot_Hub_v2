@@ -324,11 +324,12 @@ class Ros2LidarService:
         with self._gate_lock:
             settings = dict(self._gate_settings)
         depth = self.depth.state(settings)
-        found = [(state['front']['nearest_m'], source) for source, state in (
-            ('lidar', self.gate_state()['directions']), ('D415', depth['directions']))
+        lidar = self.gate_state()['directions']
+        found = [(state['front']['nearest_m'], source, text) for source, state, text in (
+            ('lidar', lidar, lidar and lidar_gate.obstacle_text(lidar)), ('D415', depth['directions'], depth['obstacle']))
             if state is not None and state['front']['blocked']]
         if found:
-            return '%s sees an obstacle %.2f m ahead' % (min(found)[1], min(found)[0])
+            return '%s sees an obstacle %s' % min(found)[1:]
         return NO_FLOOR if depth['ready'] and not depth['floor_clear'] else None
 
     def clear_heading(self, prefer, limit):

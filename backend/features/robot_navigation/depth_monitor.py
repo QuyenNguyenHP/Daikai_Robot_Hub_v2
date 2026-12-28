@@ -49,7 +49,8 @@ class DepthMonitor:
         path = self._path('depth_lane.json')
         tmp = path.with_name('.depth_lane.json.tmp')
         tmp.write_text(json.dumps({
-            'half_width': settings['footprint_half_width_m'] + settings['margin_m'],
+            'half_width': settings['footprint_half_width_m'],
+            'edge': settings['footprint_half_width_m'] + settings['margin_m'],
             'front': settings['footprint_front_m'], 'stop': settings['footprint_front_m'] + settings['depth_front_stop_m']}))
         os.replace(str(tmp), str(path))
 
@@ -104,7 +105,9 @@ class DepthMonitor:
         directions = None
         if reason is None:
             directions = lidar_gate.evaluate(points, lidar_gate.for_depth(settings, MIN_CELLS))
+        visible_from = (frame.get('view') or {}).get('floor_visible_from_m')
         return {'ready': reason is None, 'reason': reason, 'age_s': None if age is None else round(age, 3),
+                'obstacle': directions and lidar_gate.obstacle_text(directions, visible_from),
                 # Missing information counts as no floor.
                 'floor_clear': (frame.get('floor_ahead') or {}).get('clear') is True,
                 'floor_share': (frame.get('floor_ahead') or {}).get('share'),

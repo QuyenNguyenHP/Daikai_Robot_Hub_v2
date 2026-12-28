@@ -82,7 +82,7 @@ class CalibrationTests(unittest.TestCase):
 
 
 class FloorAheadTests(unittest.TestCase):
-    LANE = {'half_width': 0.35, 'front': 0.2, 'stop': 0.7}
+    LANE = {'half_width': 0.30, 'edge': 0.35, 'front': 0.2, 'stop': 0.7}
 
     def share(self, image, mounted):
         nearest = depth.describe(mounted, K, HEIGHT)['floor_visible_from_m']
@@ -186,9 +186,9 @@ class MemoryTests(unittest.TestCase):
     def test_only_the_lane_ahead_is_marked_as_stopping(self):
         base = np.array([[0.6, 0.0, 0.5], [0.6, 0.5, 0.5], [0.7, 0.1, 0.0], [1.5, 0.1, 0.0], [1.5, -0.6, 0.0]])
         obstacle, floor = base[:, 2] > 0.1, base[:, 2] == 0
-        marks = depth.lane_marks(base, obstacle, floor, {'front': 0.2, 'half_width': 0.35, 'stop': 0.7})
+        marks = depth.lane_marks(base, obstacle, floor, {'front': 0.2, 'half_width': 0.30, 'edge': 0.35, 'stop': 0.7})
         self.assertEqual({k: np.nonzero(v)[0].tolist() for k, v in marks.items()},
-                         {'ahead': [0], 'beside': [1], 'free': [2, 3], 'stop': [2]})
+                         {'ahead': [0], 'edge': [], 'beside': [1], 'free': [2, 3], 'stop': [2]})
 
     def test_scan_bearing_is_counter_clockwise_from_forward(self):
         scan = depth.virtual_scan([[0.0, 1.0]])

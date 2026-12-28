@@ -98,7 +98,12 @@ buttons and Teleoperation do not pass through the gate.
   0.05 m margin and a 0.40 × 0.60 m footprint. They can be changed on the page
   and are kept until the backend restarts.
 
-- **Slow near an obstacle.** With an obstacle within 0.5 m in the front corridor
+- **Body width in front.** Only an obstacle in the width of the body (0.60 m) stops
+  `vx > 0`. One in the 5 cm margin beside it only slows the robot down, so it can pass a
+  gap slightly wider than itself. In such a gap 2-3 cm are free on each side, less
+  than the D415 error and the sway of the robot: an arm can touch. Use a keep-out zone
+  where that must not happen.
+- **Slow near an obstacle.** With an obstacle within 0.5 m in front, margin included,
   the robot drives at 0.2 m/s at most, because it goes on for about 0.7 s after a
   stop: an estimated 7-14 cm at 0.2 m/s, 15-28 cm at 0.4 m/s.
 - **Keep-out zones** (see below) are checked in the same gate, while navigating
@@ -126,9 +131,10 @@ aligned depth image at 10 Hz ([depth_obstacles.py](features/robot_navigation/dep
 4. **Output.** `/depth_scan` feeds a `depth_layer` in both costmaps. It is separate
    from the lidar layer, whose rays pass above low obstacles and would clear them.
 
-The page shows the RGB and the depth picture with the front corridor of the gate:
-red obstacles are in it and can stop the robot, yellow ones are beside it and are
-only planned around; the white line is the stop distance.
+The page shows the RGB picture beside the map, with the front corridor of the gate:
+red obstacles are in it and stop the robot, orange ones are in the margin and slow it
+down, yellow ones are only planned around. An arrow marks the side of an obstacle that
+stops or slows the robot, also when it is remembered below the camera view; the white line is the stop distance.
 
 **Free floor ahead.** Driving ahead also needs floor in at least 70% of the 5 cm
 cells of the front corridor, from the nearest floor in the picture to the stop
