@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException, Request
-from fastapi.responses import FileResponse
+from fastapi.responses import Response
 
 from backend.features.lidar_slam.service import Ros2LidarError
 from backend.features.robot_navigation.schemas import DepthMountRequest
@@ -23,10 +23,10 @@ def change_mount(request, change):
 
 @router.get('/api/robot/navigation/color.jpg')
 def navigation_color_picture(request: Request):
-    path = request.app.state.ros2_lidar.depth.picture()
-    if path is None:
+    picture = request.app.state.ros2_lidar.depth.picture()
+    if picture is None:
         raise HTTPException(status_code=404, detail='No D415 picture yet.')
-    return FileResponse(str(path), media_type='image/jpeg', headers={'Cache-Control': 'no-store'})
+    return Response(picture, media_type='image/jpeg', headers={'Cache-Control': 'no-store'})
 
 
 @router.post('/api/robot/navigation/depth/calibrate')

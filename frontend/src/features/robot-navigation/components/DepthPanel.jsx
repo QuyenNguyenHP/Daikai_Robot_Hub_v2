@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { calibrateDepth, getCameraPictureUrl, setDepthForward } from '../api.js'
 
 const PICTURE_MS = 66      // 15 pictures a second, like the camera
-const RETRY_MS = 500
+const RETRY_MS = 100
 
 // Pictures are loaded as long as the worker sends frames.
 const isLive = (depth) => Boolean(depth?.running && depth.age_s != null && depth.age_s < 1.5)

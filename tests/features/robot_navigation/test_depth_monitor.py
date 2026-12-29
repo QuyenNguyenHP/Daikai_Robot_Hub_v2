@@ -1,6 +1,8 @@
 """D415 mount file and worker requests. No ROS, no robot motion."""
 import json
+import os
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import Mock
@@ -54,6 +56,30 @@ class DepthMonitorTests(unittest.TestCase):
         self.assertAlmostEqual(lane['stop'], 0.7)
         self.assertFalse((self.root / 'depth.json').exists())
         self.assertTrue((self.root / 'depth_requests').is_dir())
+
+    def test_picture_is_whole_while_the_worker_replaces_it(self):
+        self.assertIsNone(self.monitor.picture())
+        sizes = (1000, 90000)
+        target, tmp, done = self.root / 'color.jpg', self.root / '.color.jpg.tmp', threading.Event()
+
+        def write():
+            count = 0
+            while not done.is_set():
+                tmp.write_bytes(bytes([count % 2]) * sizes[count % 2])
+                os.replace(str(tmp), str(target))
+                count += 1
+
+        tmp.write_bytes(bytes(sizes[0]))
+        os.replace(str(tmp), str(target))
+        writer = threading.Thread(target=write)
+        writer.start()
+        try:
+            for _ in range(2000):
+                picture = self.monitor.picture()
+                self.assertEqual(picture, picture[:1] * sizes[picture[0]])
+        finally:
+            done.set()
+            writer.join()
 
 
 if __name__ == '__main__':

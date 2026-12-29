@@ -82,8 +82,13 @@ class DepthMonitor:
         return depth_obstacles.describe(mount)
 
     def picture(self):
+        """The newest picture as bytes, or None. Read whole through one open file: the worker
+        replaces the file 15 times a second, so its size and content must not be read apart."""
         path = self._path('color.jpg')
-        return path if path is not None and path.is_file() else None
+        try:
+            return path.read_bytes() if path is not None else None
+        except FileNotFoundError:
+            return None
 
     def state(self, settings):
         """{'ready', 'reason', 'directions', 'blind', ...} from the newest frame."""
