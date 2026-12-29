@@ -24,6 +24,10 @@ public:
             lowcmd->msg_.motor_cmd()[motor_id].tau() = 0;
         }
 
+        blend_ticks_ = 0;
+        blend_from_.clear();
+        for (int id : blend_ids_) blend_from_.push_back(lowcmd->msg_.motor_cmd()[id].q());
+
         env->robot->update();
         // Start policy thread
         policy_thread_running = true;
@@ -62,6 +66,13 @@ private:
 
     std::thread policy_thread;
     bool policy_thread_running = false;
+
+    // Optional "arm_blend" in config.yaml: these motors fade from their previous
+    // command to the policy, so that a motion does not end with a jerk of the arms.
+    std::vector<int> blend_ids_;
+    std::vector<float> blend_from_;  // commands at enter()
+    float blend_s_ = 0.0f;
+    long blend_ticks_ = 0;           // FSM ticks (1 ms) since enter()
 };
 
 REGISTER_FSM(State_RLBase)

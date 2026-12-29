@@ -130,7 +130,7 @@ inline po::variables_map helper(int argc, char** argv)
         ("version,v", "show version")
         ("log", "record log file")
         ("passive-only", "R1 handover test: enable Passive only, without policies or transitions")
-        ("handover-stdin", "R1: report FSM state; accept HANDOVER_PASSIVE and WEB_ONE_LEG/WEB_SIT_DOWN/WEB_STAND_UP/WEB_PASSIVE/WEB_CROUCH_WALK commands on stdin")
+        ("handover-stdin", "R1: report FSM state; accept HANDOVER_PASSIVE and WEB_ONE_LEG/WEB_SIT_DOWN/WEB_STAND_UP/WEB_PASSIVE/WEB_CROUCH_WALK/WEB_EXERCISE commands on stdin")
         ("network,n", po::value<std::string>()->default_value(""), "dds network interface")
         ;
 

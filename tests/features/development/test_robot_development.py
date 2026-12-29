@@ -152,6 +152,13 @@ class DevelopmentTests(unittest.TestCase):
         self.assertNotIn('passive', service.status()['available_actions'])
         self.assertIn('velocity', service.status()['available_actions'])
 
+    def test_exercise_cannot_be_stopped_into_locomotion(self):
+        service = self.service('Mimic_Exercise')
+        self.assertEqual(service.status()['available_actions'], [])
+        with self.assertRaises(RuntimeError):
+            service.execute('velocity')
+        self.assertEqual(service.switcher.process.stdin.getvalue(), '')
+
     def test_passive_from_stand_only(self):
         service = self.service('FixStand')
         self.assertIn('passive', service.status()['available_actions'])
@@ -162,7 +169,8 @@ class DevelopmentTests(unittest.TestCase):
 
     def test_new_commands_wait_for_state_confirmation(self):
         for action, command, target in [('passive', 'WEB_PASSIVE', 'Passive'),
-                                        ('crouch_walk', 'WEB_CROUCH_WALK', 'Mimic_CrouchWalk')]:
+                                        ('crouch_walk', 'WEB_CROUCH_WALK', 'Mimic_CrouchWalk'),
+                                        ('exercise', 'WEB_EXERCISE', 'Mimic_Exercise')]:
             service = self.service('FixStand' if action == 'passive' else 'Velocity')
             before = service._status()
             after = dict(before, state=target)

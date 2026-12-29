@@ -15,4 +15,4 @@ class StereoClassesRequest(BaseModel):
 
 
 class DevelopmentCommand(BaseModel):
-    action: Literal["firmware", "r1_control", "stand", "velocity", "one_leg", "sit_down", "stand_up", "passive", "crouch_walk"]
+    action: Literal["firmware", "r1_control", "stand", "velocity", "one_leg", "sit_down", "stand_up", "passive", "crouch_walk", "exercise"]

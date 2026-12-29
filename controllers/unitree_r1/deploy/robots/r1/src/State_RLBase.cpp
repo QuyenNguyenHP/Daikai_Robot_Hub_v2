@@ -18,6 +18,12 @@ State_RLBase::State_RLBase(int state_mode, std::string state_string)
     );
     env->alg = std::make_unique<isaaclab::OrtRunner>(policy_dir / "exported" / "policy.onnx");
 
+    if (auto blend = cfg["arm_blend"])
+    {
+        blend_ids_ = blend["motor_ids"].as<std::vector<int>>();
+        blend_s_ = blend["seconds"].as<float>();
+    }
+
     this->registered_checks.emplace_back(
         std::make_pair(
             [&]()->bool{ return isaaclab::mdp::bad_orientation(env.get(), 1.0); },
@@ -31,6 +37,16 @@ void State_RLBase::run()
     auto action = env->action_manager->processed_actions();
     for(int i(0); i < env->robot->data.joint_ids_map.size(); i++) {
         lowcmd->msg_.motor_cmd()[env->robot->data.joint_ids_map[i]].q() = action[i];
+    }
+    const float t = blend_s_ > 0.0f ? std::min(1.0f, ++blend_ticks_ * 0.001f / blend_s_) : 1.0f;
+    if (t < 1.0f)
+    {
+        const float a = t * t * (3.0f - 2.0f * t);  // starts and ends at zero speed
+        for (size_t i = 0; i < blend_from_.size(); ++i)
+        {
+            auto & q = lowcmd->msg_.motor_cmd()[blend_ids_[i]].q();
+            q = blend_from_[i] + a * (q - blend_from_[i]);
+        }
     }
     neck_hold::step(*lowcmd, env->robot->data.joint_ids_map);
 }

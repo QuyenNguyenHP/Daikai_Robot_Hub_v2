@@ -8,6 +8,7 @@ Trạng thái theo `deploy/robots/r1/config/config.yaml`.
 | Sit down on a chair | `Mimic_SitDown` (8) → `SeatHold` (10) | Có | RB + B |
 | Stand up from a chair | `Mimic_StandUp` (11), chỉ từ `SeatHold` | Có | RB + X |
 | Crouch Walk | `Mimic_CrouchWalk` (9) | Có | LB + A |
+| Arm exercise | `Mimic_Exercise` (12) | Có | LB + X |
 | Stand to Lie | `Mimic_StandToLie` (7) | Không | RB + Y |
 | Lie to Stand | `Mimic_LieToStand` (6) | Không | **Đã tắt** |
 
@@ -26,6 +27,19 @@ Trạng thái theo `deploy/robots/r1/config/config.yaml`.
 - Các policy 24 khớp không điều khiển cổ; `Neck` trong `config.yaml` đưa cổ về góc 0 và giữ ở đó.
 - Đã chạy `r1_ctrl` trong MuJoCo với ghế 0.25, 0.30, 0.35 m và ghế lệch ±5 cm. **Chưa thử trên robot thật.**
 - Với thông số tiếp xúc mặc định của MuJoCo, robot trượt dần khỏi ghế sau 22–27 s giữ tư thế. Đây là hiện tượng tự trượt của mô phỏng: với `noslip_iterations=10` (ma sát ghế 1.0 và 0.4) hoặc `impratio=100` + cone elliptic, robot ngồi yên đủ 45 s rồi đứng lên được. Lần đầu trên robot thật vẫn cần theo dõi xem robot có trượt không.
+
+## Arm exercise
+
+- Run huấn luyện `2026-12-17_20-19-08_exercise`, `model_9999.pt`; 26 khớp, cổ cố định (`scale` = 0), dài 17.7 s. Từ `Velocity`, tự kết thúc về `Velocity`.
+- Policy bám chuyển động mẫu chưa sát: mẫu giơ tay quá đầu (vai ~2.8 rad), policy chỉ nâng tới ~1.3–1.6 rad.
+- Tay vung nhanh: cần trống ít nhất 1 m xung quanh.
+- Dừng giữa chừng chỉ bằng LT + B (Passive, robot mềm người ra). Không cho về `Velocity` giữa chừng: khi chưa có `arm_blend`, trong mô phỏng tay bị quật xuống ~19 rad/s, mô-men vai chạm trần.
+- `arm_blend` của `Velocity` trong `config.yaml` cho 10 khớp tay chuyển êm trong 0.5 s mỗi khi vào Velocity, từ bất kỳ chuyển động nào. Chân không bị làm chậm, để giữ thăng bằng. Trong mô phỏng, tốc độ khớp tay khi hết bài giảm từ ~12 xuống ~3 rad/s.
+- Đã chạy `r1_ctrl` trong MuJoCo. **Chưa thử trên robot thật.**
+
+## File ONNX của policy mới
+
+Controller chỉ cung cấp đầu vào `obs`. Mỗi thư mục huấn luyện có hai file ONNX: dùng `policy.onnx`, **không dùng** `<tên run>.onnx` (đòi thêm `time_step`, làm controller dừng đột ngột ngay khi vào chuyển động). `make_deploy.py` của R1 Video-to-Motion Pipeline lấy file mới nhất nên có thể chọn nhầm; thêm `--onnx <run>/policy.onnx` để chọn đúng.
 
 ## Lie to Stand (đã tắt)
 

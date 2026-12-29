@@ -213,7 +213,9 @@ void State_Mimic::enter()
         const auto scale = act["scale"].as<std::vector<float>>();
         const auto offset = act["offset"].as<std::vector<float>>();
         const auto q_ref = motion->joint_pos();
-        for (size_t i = 0; i < action.size(); ++i) action[i] = (q_ref[i] - offset[i]) / scale[i];
+        // scale 0 = joint fixed at its offset whatever the action is: keep 0, do not divide.
+        for (size_t i = 0; i < action.size(); ++i)
+            action[i] = scale[i] != 0.0f ? (q_ref[i] - offset[i]) / scale[i] : 0.0f;
     }
     env->action_manager->process_action(action);
 

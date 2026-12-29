@@ -23,6 +23,7 @@ ACTIONS = {
     'one_leg': ('WEB_ONE_LEG', {'Velocity'}, 'Mimic_OneLeg'),
     'sit_down': ('WEB_SIT_DOWN', {'Velocity'}, 'Mimic_SitDown'),
     'stand_up': ('WEB_STAND_UP', {'SeatHold'}, 'Mimic_StandUp'),
+    'exercise': ('WEB_EXERCISE', {'Velocity'}, 'Mimic_Exercise'),
 }
 
 
@@ -71,7 +72,7 @@ class DevelopmentService:
         if not self.binary.is_file():
             raise RuntimeError('Build r1_ctrl first: controller binary is missing.')
         help_result = subprocess.run([str(self.binary), '--help'], capture_output=True, text=True, timeout=5, check=True)
-        if not all(token in help_result.stdout for token in ('WEB_PASSIVE', 'WEB_CROUCH_WALK', 'WEB_SIT_DOWN', 'WEB_STAND_UP')):
+        if not all(token in help_result.stdout for token in ('WEB_PASSIVE', 'WEB_CROUCH_WALK', 'WEB_SIT_DOWN', 'WEB_STAND_UP', 'WEB_EXERCISE')):
             raise RuntimeError('Rebuild r1_ctrl with the web command protocol.')
 
     def _status(self):

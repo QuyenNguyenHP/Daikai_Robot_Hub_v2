@@ -63,11 +63,12 @@ export default function DevelopmentPage() {
       <h2>Controller actions</h2>
       <p>Enter Stand, then Locomotion before selecting a motion. Actions unlock when R1 Control ownership and the required state are confirmed.</p>
       <div className="development-buttons">
-        {[['passive', 'Passive'], ['stand', 'Stand'], ['velocity', 'Locomotion'], ['one_leg', 'Stand on one leg'], ['sit_down', 'Sit down on a chair'], ['stand_up', 'Stand up from a chair'], ['crouch_walk', 'Crouch Walk']].map(([action, label]) =>
+        {[['passive', 'Passive'], ['stand', 'Stand'], ['velocity', 'Locomotion'], ['one_leg', 'Stand on one leg'], ['sit_down', 'Sit down on a chair'], ['stand_up', 'Stand up from a chair'], ['crouch_walk', 'Crouch Walk'], ['exercise', 'Arm exercise']].map(([action, label]) =>
           <button className={`button ${action === 'passive' ? 'danger' : 'primary'}`} key={action} disabled={blocked || !status?.available_actions?.includes(action)} onClick={() => action === 'velocity' ? setConfirmLocomotion(true) : run(action)}>{label}</button>)}
       </div>
       <p>Passive is available from Stand (FixStand). Return to Stand before selecting Passive.</p>
       <p>Crouch Walk requires clear space in front of the robot. Passive returns to damping without releasing R1 Control.</p>
+      <p>Arm exercise (18 seconds): the arms swing fast. Keep people and objects at least 1 m away on all sides. It ends in Locomotion by itself. To abort, press LT + B on the remote (Passive): the robot goes limp, so keep it on the gantry.</p>
       <p>Sit down on a chair: put a 30 cm high chair behind the standing robot, its front edge 15 cm behind the hips. The robot stays seated until you select Stand up from a chair, which ends in Locomotion. To abort while sitting down, seated or standing up, press LT + B on the remote (Passive).</p>
     </section>
     <dialog ref={locomotionDialog} className="control-dialog development-dialog" onCancel={() => setConfirmLocomotion(false)} onClose={() => setConfirmLocomotion(false)} aria-labelledby="locomotion-warning-title">

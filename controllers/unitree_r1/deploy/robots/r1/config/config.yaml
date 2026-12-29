@@ -39,6 +39,9 @@ FSM:
     Mimic_StandUp:
       id: 11
       type: Mimic
+    Mimic_Exercise:
+      id: 12
+      type: Mimic
   Passive:
     transitions: 
       FixStand: LT + up.on_pressed
@@ -108,7 +111,13 @@ FSM:
       Mimic_StandToLie: RB + Y.on_pressed  # standing in Velocity, ~1 m clear behind
       Mimic_SitDown: RB + B.on_pressed  # chair behind the robot, standing still
       Mimic_CrouchWalk: LB + A.on_pressed  # ~1.5 m clear in front
+      # Not LB + B: too easy to mix up with LT + B (Passive).
+      Mimic_Exercise: LB + X.on_pressed  # arms swing fast, ~1 m clear all around
     policy_dir: config/policy/velocity
+    # Arms only: the legs must follow the policy at once to keep the balance.
+    arm_blend:
+      motor_ids: [15, 16, 17, 18, 19, 22, 23, 24, 25, 26]
+      seconds: 0.5
   Mimic_OneLeg:
     transitions:
       Passive: LT + B.on_pressed
@@ -172,4 +181,14 @@ FSM:
       Velocity: RT + A.on_pressed
     motion_file: config/policy/mimic/crouch_walk_low/params/crouch_walk_low.npz
     policy_dir: config/policy/mimic/crouch_walk_low/
+    end_state: Velocity
+  Mimic_Exercise:
+    # Arm exercise standing on the spot, 17.7 s (26 joints, neck fixed). Ends -> Velocity.
+    # No early stop to Velocity: without arm_blend the raised arms were thrown down
+    # at ~19 rad/s with saturated shoulder torque (simulation).
+    transitions:
+      Passive: LT + B.on_pressed
+    motion_file: config/policy/mimic/exercise/params/exercise.npz
+    policy_dir: config/policy/mimic/exercise/
+    max_tilt: 1.0
     end_state: Velocity
