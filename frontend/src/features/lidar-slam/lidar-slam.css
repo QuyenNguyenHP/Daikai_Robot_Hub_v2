@@ -2,6 +2,13 @@
 .lidar-page { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(320px, 1fr); gap: 20px; padding: 24px clamp(16px, 3vw, 48px); align-items: start; }
 .lidar-view-panel { padding: 22px; position: sticky; top: 96px; }
 .lidar-canvas { width: 100%; aspect-ratio: 1 / 1; max-height: calc(100vh - 260px); border-radius: 10px; border: 1px solid var(--panel-border); background: #050b14; display: block; touch-action: none; }
+.lidar-canvas-frame { position: relative; }
+.lidar-canvas.zoomed { cursor: grab; }
+.lidar-canvas.zoomed:active { cursor: grabbing; }
+.lidar-zoom { position: absolute; top: 10px; right: 10px; display: grid; gap: 6px; }
+.lidar-zoom button { min-width: 40px; min-height: 36px; padding: 4px 8px; border: 1px solid var(--panel-border); border-radius: 8px; background: rgba(5, 11, 20, 0.85); color: var(--txt); font: inherit; font-size: 13px; cursor: pointer; }
+.lidar-zoom button[aria-label] { font-size: 20px; line-height: 1; }
+.lidar-zoom button:disabled { opacity: 0.45; cursor: default; }
 .lidar-canvas.picking { cursor: crosshair; outline: 2px solid var(--warn); }
 .lidar-side { display: grid; gap: 16px; min-width: 0; }
 .lidar-panel { padding: 20px; }

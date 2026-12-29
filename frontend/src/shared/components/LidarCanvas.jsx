@@ -1,8 +1,11 @@
 import { useEffect, useRef, useState } from 'react'
+import { fitView, limitView, panView, toCanvasPoint, toMapPoint, zoomView } from '../utils/mapView.js'
 
 const LOCAL_VIEW_M = 8
 export const LOW_OBSTACLE_COLOR = '#8e5cf0'
 const DRAG_PX = 8       // shorter drags count as a click
+const ZOOM_STEP = 1.5
+const ROBOT_VIEW_M = 8  // width of the map shown by the Robot button
 
 function transformPoint(pose, [x, y]) {
   const c = Math.cos(pose.yaw)
@@ -14,10 +17,40 @@ export function LidarCanvas({ status, mapImage, lowObstacles, tool, pendingGoal,
   const canvasRef = useRef(null)
   const dragRef = useRef(null)
   const viewRef = useRef(null)
+  const pointersRef = useRef(new Map())   // pointers that pan or pinch
   const [preview, setPreview] = useState(null)
+  const [view, setView] = useState(null)  // null: the whole map
   const map = status?.map
   const pose = status?.pose
   const haveMap = Boolean(mapImage && map && status?.mode !== 'off')
+
+  useEffect(() => setView(null), [status?.map_name, status?.mode])
+
+  // Change the view with the size of the canvas and the newest map.
+  const mapRef = useRef(null)
+  mapRef.current = haveMap ? map : null
+  const changeView = (change) => {
+    const current = mapRef.current
+    if (!current) return
+    const { width, height } = canvasRef.current.getBoundingClientRect()
+    setView((old) => change(limitView(old, current, width, height), current, width, height))
+  }
+
+  // React's wheel listener is passive: it cannot keep the page from scrolling.
+  useEffect(() => {
+    const canvas = canvasRef.current
+    const zoomed = Boolean(view)
+    const wheel = (event) => {
+      if (!mapRef.current || !event.deltaY || (!zoomed && event.deltaY > 0 && !event.ctrlKey)) return
+      event.preventDefault()
+      const rect = canvas.getBoundingClientRect()
+      const pixels = event.deltaY * (event.deltaMode === 1 ? 33 : event.deltaMode === 2 ? 100 : 1)
+      const factor = Math.exp(-Math.max(-200, Math.min(200, pixels)) * (event.ctrlKey ? 0.01 : 0.002))
+      changeView((old, current, w, h) => zoomView(old, current, w, h, factor, event.clientX - rect.left, event.clientY - rect.top))
+    }
+    canvas.addEventListener('wheel', wheel, { passive: false })
+    return () => canvas.removeEventListener('wheel', wheel)
+  }, [Boolean(view)])
 
   useEffect(() => {
     const canvas = canvasRef.current
@@ -39,10 +72,10 @@ export function LidarCanvas({ status, mapImage, lowObstacles, tool, pendingGoal,
     if (haveMap) {
       const mw = map.width * map.resolution
       const mh = map.height * map.resolution
-      scale = Math.min(width / mw, height / mh)
-      const ox = (width - mw * scale) / 2
-      const oy = (height - mh * scale) / 2
-      toCanvas = ([x, y]) => [ox + (x - map.origin_x) * scale, oy + (mh - (y - map.origin_y)) * scale]
+      const shown = limitView(view, map, width, height) || fitView(map, width, height)
+      scale = shown.scale
+      toCanvas = (p) => toCanvasPoint(shown, width, height, p)
+      const [ox, oy] = toCanvas([map.origin_x, map.origin_y + mh])
       ctx.imageSmoothingEnabled = false
       ctx.drawImage(mapImage, ox, oy, mw * scale, mh * scale)
       // Low obstacles recorded by the D415, one square per map cell.
@@ -52,7 +85,7 @@ export function LidarCanvas({ status, mapImage, lowObstacles, tool, pendingGoal,
         const [cx, cy] = toCanvas(p)
         ctx.fillRect(cx - size / 2, cy - size / 2, size, size)
       })
-      viewRef.current = { fromCanvas: (cx, cy) => [map.origin_x + (cx - ox) / scale, map.origin_y + mh - (cy - oy) / scale] }
+      viewRef.current = { fromCanvas: (cx, cy) => toMapPoint(shown, width, height, cx, cy) }
     } else {
       scale = Math.min(width, height) / LOCAL_VIEW_M
       toCanvas = ([x, y]) => [width / 2 - y * scale, height / 2 - x * scale]
@@ -192,7 +225,7 @@ export function LidarCanvas({ status, mapImage, lowObstacles, tool, pendingGoal,
     }
     if (haveMap && picked) arrow(picked.x, picked.y, picked.yaw, picked.kind === 'pose' ? '#c792ea' : '#ffb547', 36)
     if (robot) arrow(robot.x, robot.y, robot.yaw, '#4fc3f7', 18)
-  }, [status, mapImage, lowObstacles, haveMap, map, pose, pendingGoal, drawnPath, preview])
+  }, [status, mapImage, lowObstacles, haveMap, map, pose, pendingGoal, drawnPath, preview, view])
 
   const point = (event) => {
     const view = viewRef.current
@@ -210,31 +243,82 @@ export function LidarCanvas({ status, mapImage, lowObstacles, tool, pendingGoal,
     const yaw = dragged ? Math.atan2(end[1] - start.y, end[0] - start.x) : (pose?.yaw || 0)
     return { kind: tool, x: start.x, y: start.y, yaw }
   }
+  // Without a tool the map is dragged; with one, the right or middle button drags
+  // it. Two fingers always pinch and never pick.
   const down = (event) => {
-    if (!tool) return
-    const p = point(event)
-    if (!p) return
-    if (tool === 'path') {
-      onPick({ kind: 'path', x: p[0], y: p[1] })
+    if (!haveMap) return
+    const pointers = pointersRef.current
+    const second = event.pointerType === 'touch' && (pointers.size > 0 || dragRef.current)
+    const p = tool && event.button === 0 && !second ? point(event) : null
+    event.currentTarget.setPointerCapture(event.pointerId)
+    if (event.button === 1) event.preventDefault()
+    if (p) {
+      dragRef.current = { x: p[0], y: p[1], clientX: event.clientX, clientY: event.clientY, id: event.pointerId }
+      if (tool !== 'path') setPreview(selection(event))
       return
     }
-    dragRef.current = { x: p[0], y: p[1], clientX: event.clientX, clientY: event.clientY }
-    event.currentTarget.setPointerCapture(event.pointerId)
-    setPreview(selection(event))
+    if (dragRef.current) {
+      pointers.set(dragRef.current.id, [dragRef.current.lastX ?? dragRef.current.clientX, dragRef.current.lastY ?? dragRef.current.clientY])
+      cancel()
+    }
+    pointers.set(event.pointerId, [event.clientX, event.clientY])
   }
-  const move = (event) => { if (dragRef.current) setPreview(selection(event)) }
+  const move = (event) => {
+    const drag = dragRef.current
+    if (drag?.id === event.pointerId) {
+      drag.lastX = event.clientX
+      drag.lastY = event.clientY
+      if (tool !== 'path') setPreview(selection(event))
+      return
+    }
+    const pointers = pointersRef.current
+    const last = pointers.get(event.pointerId)
+    if (!last) return
+    const now = [event.clientX, event.clientY]
+    const other = [...pointers].find(([id]) => id !== event.pointerId)?.[1]
+    pointers.set(event.pointerId, now)
+    const rect = canvasRef.current.getBoundingClientRect()
+    const share = other ? 0.5 : 1          // the middle of two fingers moves half as far
+    changeView((old, current, w, h) => {
+      const panned = panView(old, current, w, h, (now[0] - last[0]) * share, (now[1] - last[1]) * share)
+      if (!other) return panned
+      const before = Math.hypot(last[0] - other[0], last[1] - other[1])
+      const after = Math.hypot(now[0] - other[0], now[1] - other[1])
+      return before < 1 ? panned : zoomView(panned, current, w, h, after / before, (now[0] + other[0]) / 2 - rect.left, (now[1] + other[1]) / 2 - rect.top)
+    })
+  }
   const cancel = () => {
     dragRef.current = null
     setPreview(null)
   }
+  const release = (event) => {
+    pointersRef.current.delete(event.pointerId)
+    if (dragRef.current?.id === event.pointerId) cancel()
+  }
   const up = (event) => {
-    const picked = tool ? selection(event) : null
-    cancel()
+    const start = dragRef.current
+    const picked = !tool || start?.id !== event.pointerId ? null
+      : tool === 'path' ? { kind: 'path', x: start.x, y: start.y } : selection(event)
+    release(event)
     if (picked) onPick(picked)
   }
 
+  const zoom = (factor) => changeView((old, current, w, h) => zoomView(old, current, w, h, factor))
+  const showRobot = () => changeView((old, current, w, h) => limitView(
+    { scale: Math.max(old?.scale || 0, Math.min(w, h) / ROBOT_VIEW_M), x: pose.x, y: pose.y }, current, w, h))
   return (
-    <canvas ref={canvasRef} className={`lidar-canvas ${tool ? 'picking' : ''}`}
-      onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={cancel} aria-label="Lidar scan and map" />
+    <div className="lidar-canvas-frame">
+      <canvas ref={canvasRef} className={`lidar-canvas ${tool ? 'picking' : view ? 'zoomed' : ''}`}
+        onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={release}
+        onContextMenu={(event) => { if (haveMap) event.preventDefault() }} aria-label="Lidar scan and map" />
+      {haveMap && (
+        <div className="lidar-zoom">
+          <button type="button" aria-label="Zoom in" title="Zoom in (mouse wheel)" onClick={() => zoom(ZOOM_STEP)}>+</button>
+          <button type="button" aria-label="Zoom out" title="Zoom out (mouse wheel)" disabled={!view} onClick={() => zoom(1 / ZOOM_STEP)}>−</button>
+          <button type="button" title="Show the whole map" disabled={!view} onClick={() => setView(null)}>Fit</button>
+          <button type="button" title="Zoom to the robot" disabled={!pose || pose.age_s >= 2} onClick={showRobot}>Robot</button>
+        </div>
+      )}
+    </div>
   )
 }

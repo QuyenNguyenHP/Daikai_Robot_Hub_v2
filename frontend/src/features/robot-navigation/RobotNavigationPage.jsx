@@ -115,7 +115,7 @@ export function RobotNavigationPage() {
         <div className="navigation-legend">
           <span><i style={{ background: '#4fc3f7' }} />Robot</span><span><i style={{ background: '#ff5d6c' }} />Lidar</span><span><i style={{ background: '#ffd54f' }} />D415 obstacle</span><span><i style={{ background: '#3ddc97' }} />Planned path</span><span><i style={{ background: '#ff9800' }} />Keep-out zone</span>{lowObstacles.length > 0 && <span><i style={{ background: LOW_OBSTACLE_COLOR }} />Recorded low obstacle</span>}
         </div>
-        {mode === 'navigation' && <p className="mode-detail">The robot localizes itself once when the map loads. If the red scan does not line up with the walls, press "Auto localize", or "Set initial pose" by hand.</p>}
+        {mode === 'navigation' && <p className="mode-detail">The robot localizes itself once when the map loads. If the red scan does not line up with the walls, press "Auto localize", or "Set initial pose" by hand. Zoom with the mouse wheel or the buttons; drag to move the map (with the right button while picking).</p>}
       </section>
 
       <CameraView depth={depth} />
