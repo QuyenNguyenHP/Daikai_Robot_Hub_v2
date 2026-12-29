@@ -4,6 +4,14 @@
 #include <cnpy.h>
 
 
+// cos of the angle between the pelvis z axis and vertical (1 = upright)
+inline float upright_cos()
+{
+    const auto & q = FSMState::lowstate->msg_.imu_state().quaternion();  // w x y z
+    return 1.0f - 2.0f * (q[1] * q[1] + q[2] * q[2]);
+}
+
+
 class State_Mimic : public FSMState
 {
 public:
@@ -29,7 +37,18 @@ private:
     std::thread policy_thread;
     bool policy_thread_running = false;
     std::array<float, 2> time_range_;
+    bool init_last_action_ = false;
+    float blend_s_ = 0.0f;           // fade from the previous command to the policy
+    long ticks_ = 0;                 // FSM ticks (1 ms) since enter()
+    std::vector<float> q_enter_;     // motor commands at enter()
 };
+
+
+// Time window [start, end] (s) of the clip made for config.yaml "chair_height".
+// Motions with several chair heights stacked have clip_starts / clip_lengths /
+// chair_heights (scripts/make_r1_sit_stand_motions.py). Exits when the height is
+// outside what the policies were trained for.
+std::pair<float, float> select_clip(const std::string & motion_file);
 
 
 class State_Mimic::MotionLoader_
@@ -95,7 +114,7 @@ public:
     void update(float time)
     {
         float phase = std::clamp(time, 0.0f, duration);
-        float f = phase / dt;
+        float f = phase / dt + 1e-2f;  // 12.02 / 0.02 must give frame 601, not 600.99
         frame = static_cast<int>(std::floor(f));
         frame = std::min(frame, num_frames - 1);
     }

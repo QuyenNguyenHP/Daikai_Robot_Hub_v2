@@ -2,6 +2,7 @@
 #include "unitree_articulation.h"
 #include "isaaclab/envs/mdp/observations/observations.h"
 #include "heading_hold.h"
+#include "neck_hold.h"
 #include "isaaclab/envs/mdp/actions/joint_actions.h"
 
 
@@ -31,4 +32,5 @@ void State_RLBase::run()
     for(int i(0); i < env->robot->data.joint_ids_map.size(); i++) {
         lowcmd->msg_.motor_cmd()[env->robot->data.joint_ids_map[i]].q() = action[i];
     }
+    neck_hold::step(*lowcmd, env->robot->data.joint_ids_map);
 }

@@ -1,3 +1,15 @@
+# Seat height (m) of the chair used by Mimic_SitDown / Mimic_StandUp: 0.25 .. 0.35.
+# Chair front edge 15 cm behind the pelvis.
+chair_height: 0.30
+
+# Head motors [pitch, yaw], held at q while a 24-joint policy (no neck) runs.
+Neck:
+  motor_ids: [29, 30]
+  kp: [20, 2]
+  kd: [1, 0.1]
+  q: [0, 0]
+  max_speed: 0.5  # rad/s
+
 FSM:
   _: # enabled fsms
     Passive:
@@ -16,11 +28,16 @@ FSM:
     Mimic_StandToLie:
       id: 7
       type: Mimic
-    Mimic_SitChair:
+    Mimic_SitDown:
       id: 8
       type: Mimic
     Mimic_CrouchWalk:
       id: 9
+      type: Mimic
+    SeatHold:
+      id: 10
+    Mimic_StandUp:
+      id: 11
       type: Mimic
   Passive:
     transitions: 
@@ -32,6 +49,8 @@ FSM:
       1,1,1,1,1,
       1,1,
       1,1,1,1,1,
+      0,0,   # slots 27, 28: not used
+      1,1,   # slots 29, 30: neck
     ]
     kd: [
       3,3,3,3,3,3,
@@ -39,13 +58,15 @@ FSM:
       3,3,3,
       3,3,3,3,3,3,3,
       3,3,
-      3,3,3,3,3,3,3,
+      3,3,3,3,3,
+      1,0.1, # neck
     ]
   FixStand:
     transitions: 
       Passive: LT + B.on_pressed
       Velocity: RT + A.on_pressed
-      Mimic_LieToStand: RB + X.on_pressed  # ONLY when lying on the back on the floor
+      # OFF: got up in only 3 of 7 simulation runs (thrashes on the floor when it fails).
+      # Mimic_LieToStand: RB + X.on_pressed  # ONLY when lying on the back on the floor
     kp: [
       100, 100, 100, 150, 40, 40,
       100, 100, 100, 150, 40, 40,
@@ -53,6 +74,8 @@ FSM:
       40,40,40,40,40,
       100,100,
       40,40,40,40,40,
+      0,0,
+      20,2,
     ]
     kd: [
       2,2,2,4,2,2,
@@ -61,6 +84,8 @@ FSM:
       10,10,10,10,10,
       4,4,
       10,10,10,10,10,
+      3,3,
+      1,0.1,
     ]
     ts: [0, 3]
     qs: [
@@ -71,6 +96,8 @@ FSM:
         0.35, 0.18,0,0.87,0,
         0,0,
         0.35,-0.18,0,0.87,0,
+        0,0,
+        0,0,
       ]
     ]
   Velocity:
@@ -79,7 +106,7 @@ FSM:
       FixStand: LT + up.on_pressed  # only with the gantry rope taut, feet on the floor
       Mimic_OneLeg: RB + A.on_pressed
       Mimic_StandToLie: RB + Y.on_pressed  # standing in Velocity, ~1 m clear behind
-      Mimic_SitChair: RB + B.on_pressed  # 30 cm chair, front edge 15 cm behind the heels
+      Mimic_SitDown: RB + B.on_pressed  # chair behind the robot, standing still
       Mimic_CrouchWalk: LB + A.on_pressed  # ~1.5 m clear in front
     policy_dir: config/policy/velocity
   Mimic_OneLeg:
@@ -103,20 +130,40 @@ FSM:
     # Lie down on the back (policy trained on the factory motion recorded from the
     # real robot). Start ONLY from Velocity, standing still. Needs ~1 m clear
     # behind: the pelvis moves ~0.6 m backward. Ends lying -> Passive (damping).
-    # To get up again: L2 + Up (FixStand), then RB + X (Mimic_LieToStand).
+    # Getting up again (Mimic_LieToStand) is off, see FixStand: lift the robot.
     transitions:
       Passive: LT + B.on_pressed
     motion_file: config/policy/mimic/stand_to_lie/params/stand_to_lie.npz
     policy_dir: config/policy/mimic/stand_to_lie/
     end_state: Passive
-  Mimic_SitChair:
-    # Sit down on a 30 cm high chair (box 40x60 cm) and stand up again.
-    # Front edge of the chair 15 cm behind the starting pelvis. Ends -> Velocity.
+  # Sit down on a chair (26 joints) -> hold the seat -> stand up (26 joints) -> Velocity.
+  # The robot stays seated until Mimic_StandUp is requested.
+  Mimic_SitDown:
     transitions:
       Passive: LT + B.on_pressed
-      Velocity: RT + A.on_pressed
-    motion_file: config/policy/mimic/sit_chair/params/sit_chair_v3.npz
-    policy_dir: config/policy/mimic/sit_chair/
+    motion_file: config/policy/mimic/sit_down/params/sit_down.npz
+    policy_dir: config/policy/mimic/sit_down/
+    use_chair_clip: true
+    init_last_action: true
+    blend_s: 0.3  # softens the jump of the first policy steps
+    max_tilt: 1.0  # rad; beyond this -> Passive
+    end_state: SeatHold
+  SeatHold:
+    transitions:
+      Passive: LT + B.on_pressed
+      Mimic_StandUp: RB + X.on_pressed
+    motion_file: config/policy/mimic/stand_up/params/stand_up.npz
+    policy_dir: config/policy/mimic/stand_up/
+    ramp_s: 1.0
+    max_tilt: 1.0
+  Mimic_StandUp:
+    transitions:
+      Passive: LT + B.on_pressed
+    motion_file: config/policy/mimic/stand_up/params/stand_up.npz
+    policy_dir: config/policy/mimic/stand_up/
+    use_chair_clip: true
+    init_last_action: true
+    max_tilt: 1.0
     end_state: Velocity
   Mimic_CrouchWalk:
     # Low crouch walk forward. Needs clear space in front. Ends -> Velocity.

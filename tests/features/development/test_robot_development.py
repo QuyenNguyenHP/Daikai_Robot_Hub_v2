@@ -22,12 +22,39 @@ class DevelopmentTests(unittest.TestCase):
 
     def test_motion_requires_confirmed_ownership_and_velocity(self):
         service = self.service()
-        self.assertIn('sit', service.status()['available_actions'])
+        self.assertIn('sit_down', service.status()['available_actions'])
         service.switcher.fsm_state = 'Passive'
-        self.assertNotIn('sit', service.status()['available_actions'])
+        self.assertNotIn('sit_down', service.status()['available_actions'])
         with self.assertRaises(RuntimeError):
-            service.execute('sit')
+            service.execute('sit_down')
         self.assertEqual(service.switcher.process.stdin.getvalue(), '')
+
+    def test_stand_up_only_from_the_held_seat(self):
+        for state in ['Passive', 'FixStand', 'Velocity', 'Mimic_SitDown', 'Mimic_StandUp']:
+            self.assertNotIn('stand_up', self.service(state).status()['available_actions'])
+        service = self.service('SeatHold')
+        self.assertEqual(service.status()['available_actions'], ['stand_up'])
+        self.assertEqual(service.status()['available_switches'], [])
+
+        def controller(command):
+            self.assertEqual(command, 'WEB_STAND_UP\n')
+            service.switcher.fsm_state = 'Mimic_StandUp'
+        service.switcher.process.stdin = SimpleNamespace(write=controller, flush=lambda: None)
+        self.assertEqual(service.execute('stand_up')['state'], 'Mimic_StandUp')
+
+    def test_web_actions_match_the_controller_config(self):
+        import re
+
+        import yaml
+
+        from backend.features.development.service import ACTIONS, CONTROLLER
+        fsm = yaml.safe_load((CONTROLLER / 'config/config.yaml').read_text())['FSM']
+        commands = dict(re.findall(r'"(WEB_\w+)"\) fsm->requestWebState\((\d+)\)', (CONTROLLER / 'main.cpp').read_text()))
+        for command, sources, target in ACTIONS.values():
+            self.assertEqual(int(commands[command]), fsm['_'][target]['id'])
+            for source in sources:
+                ends = [*fsm[source]['transitions'], fsm[source].get('end_state')]
+                self.assertIn(target, ends, source)
 
     def test_stale_telemetry_or_firmware_conflict_disables_actions(self):
         service = self.service()
@@ -47,7 +74,7 @@ class DevelopmentTests(unittest.TestCase):
         with service.lock:
             self.assertTrue(service.status()['busy'])
             with self.assertRaises(RuntimeError):
-                service.execute('sit')
+                service.execute('sit_down')
 
     def test_switches_follow_confirmed_owner(self):
         service = self.service('Passive')

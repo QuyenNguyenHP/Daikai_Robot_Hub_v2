@@ -3,6 +3,7 @@
 #include "FSM/State_FixStand.h"
 #include "FSM/State_RLBase.h"
 #include "State_Mimic.h"
+#include "State_SeatHold.h"
 #include <mutex>
 
 std::unique_ptr<LowCmd_t> FSMState::lowcmd = nullptr;
@@ -77,7 +78,8 @@ int main(int argc, char** argv)
             else if (command == "WEB_STAND") fsm->requestWebState(2);
             else if (command == "WEB_VELOCITY") fsm->requestWebState(3);
             else if (command == "WEB_ONE_LEG") fsm->requestWebState(5);
-            else if (command == "WEB_SIT") fsm->requestWebState(8);
+            else if (command == "WEB_SIT_DOWN") fsm->requestWebState(8);
+            else if (command == "WEB_STAND_UP") fsm->requestWebState(11);
             else if (command == "HANDOVER_PASSIVE") fsm->requestPassiveForHandover();
         }
         // Loss of the supervisor's pipe: fall back to Passive, not a policy.
@@ -94,9 +96,9 @@ int main(int argc, char** argv)
     std::cout << "Press [L2 + Up] to enter FixStand mode.\n";
     std::cout << "And then press [RT + A] to enter Velocity mode.\n";
     std::cout << "And then press [RB + A] to start the one-leg motion (Mimic).\n";
-    std::cout << "Lying on the back: [L2 + Up] (FixStand), then [RB + X] to get up (Mimic_LieToStand).\n";
     std::cout << "Standing in Velocity: [RB + Y] to lie down on the back (Mimic_StandToLie, ends in Passive).\n";
-    std::cout << "In Velocity: [RB + A] one leg, [RB + B] sit on chair, [LB + A] crouch walk.\n";
+    std::cout << "In Velocity: [RB + A] one leg, [LB + A] crouch walk.\n";
+    std::cout << "In Velocity: [RB + B] sit down on the chair behind, then [RB + X] to stand up again.\n";
 
     while (true)
     {

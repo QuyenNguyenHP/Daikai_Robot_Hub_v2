@@ -1,48 +1,35 @@
-# Thêm Sit Chair và Crouch Walk
+# Các chuyển động của controller R1
 
-## Các file đã bổ sung
+Trạng thái theo `deploy/robots/r1/config/config.yaml`.
 
-| Action | ONNX | Motion đúng theo `params/env.yaml` của run huấn luyện |
+| Chuyển động | State (id) | Trang Development | Tay cầm |
+|---|---|---|---|
+| Stand on one leg | `Mimic_OneLeg` (5) | Có | RB + A |
+| Sit down on a chair | `Mimic_SitDown` (8) → `SeatHold` (10) | Có | RB + B |
+| Stand up from a chair | `Mimic_StandUp` (11), chỉ từ `SeatHold` | Có | RB + X |
+| Crouch Walk | `Mimic_CrouchWalk` (9) | Có | LB + A |
+| Stand to Lie | `Mimic_StandToLie` (7) | Không | RB + Y |
+| Lie to Stand | `Mimic_LieToStand` (6) | Không | **Đã tắt** |
+
+## Ngồi xuống ghế và đứng lên từ ghế
+
+| | Ngồi xuống | Đứng lên |
 |---|---|---|
-| Sit Chair Antislip | `deploy/robots/r1/config/policy/mimic/sit_chair_antislip/exported/policy.onnx` | `deploy/robots/r1/config/policy/mimic/sit_chair_antislip/params/sit_chair_deep.npz` |
-| Crouch Walk | `deploy/robots/r1/config/policy/mimic/crouch_walk/exported/policy.onnx` | `deploy/robots/r1/config/policy/mimic/crouch_walk/params/crouch_walk.npz` |
+| Thư mục trong `config/policy/mimic/` | `sit_down/` | `stand_up/` |
+| Run huấn luyện (`logs/rsl_rl/r1_tracking/`) | `2026-12-02_10-20-50_neck_sit_down`, `model_6800.pt` | `2026-12-02_15-08-56_neck_stand_up_holdinit`, `model_15600.pt` |
 
-Đây là bản **đóng gói artifact**, chưa kích hoạt hai action trong FSM. Không thử trên robot thật ở trạng thái này. `config/config.yaml` vẫn chỉ khai báo `Mimic_OneLeg`.
+- Policy dùng 26 khớp (24 khớp thân + motor cổ 29 pitch, 30 yaw), observation 139 chiều.
+- Trình tự: `Velocity` → `Mimic_SitDown` (6 s) → `SeatHold` giữ tư thế, không giới hạn thời gian → `Mimic_StandUp` (6 s) → `Velocity`.
+- `chair_height` trong `config.yaml` chọn đoạn chuyển động cho chiều cao ghế (0.25–0.35 m). Đổi xong phải khởi động lại controller. Ngoài khoảng này controller không khởi động.
+- Mép trước của ghế cách hông robot 15 cm về phía sau.
+- LT + B về Passive ở mọi bước. Thân nghiêng quá 1 rad (`max_tilt`) thì tự về Passive.
+- Các policy 24 khớp không điều khiển cổ; `Neck` trong `config.yaml` đưa cổ về góc 0 và giữ ở đó.
+- Đã chạy `r1_ctrl` trong MuJoCo với ghế 0.25, 0.30, 0.35 m và ghế lệch ±5 cm. **Chưa thử trên robot thật.**
+- Với thông số tiếp xúc mặc định của MuJoCo, robot trượt dần khỏi ghế sau 22–27 s giữ tư thế. Đây là hiện tượng tự trượt của mô phỏng: với `noslip_iterations=10` (ma sát ghế 1.0 và 0.4) hoặc `impratio=100` + cone elliptic, robot ngồi yên đủ 45 s rồi đứng lên được. Lần đầu trên robot thật vẫn cần theo dõi xem robot có trượt không.
 
-## Vì sao chưa thể kích hoạt bằng cách thêm mục FSM
+## Lie to Stand (đã tắt)
 
-Hai ONNX nhận observation 135 chiều, xuất action 24 chiều. Quan sát actor lúc huấn luyện gồm: motion command (48), anchor position (3), anchor orientation (6), base linear velocity (3), base angular velocity (3), joint position (24), joint velocity (24), last action (24). Tổng là 135.
-
-Controller mimic hiện tại chỉ tạo 129 chiều, thiếu `motion_anchor_pos_b` và `base_lin_vel`. `unitree_articulation.h` chỉ đọc IMU orientation/angular velocity và trạng thái khớp; nó không đọc hoặc ước lượng vị trí/vận tốc tuyến tính thân. Thêm hai term bằng số 0 hoặc chép `deploy.yaml` của one-leg sẽ làm sai ý nghĩa đầu vào policy, dù tensor có đủ 135 chiều. Hai action này chỉ nên kích hoạt sau khi có nguồn ước lượng trạng thái phù hợp và được kiểm chứng trong sim2sim.
-
-Đặc biệt Sit Chair huấn luyện với vật thể **chair** trong môi trường. Motion tham chiếu là `sit_chair_deep.npz`, không phải `sit_chair.npz`. Phải kiểm tra tư thế bắt đầu, vị trí ghế, kích thước và tiếp xúc trước khi chạy thật. Crouch Walk cần kiểm tra vùng di chuyển và chuyển trạng thái vào/ra action.
-
-## Các bước để hoàn thiện
-
-1. Thêm nguồn ước lượng vận tốc tuyến tính và vị trí thân/anchor cho R1; xác nhận hệ tọa độ và thứ tự trục khớp với `motion_anchor_pos_b` và `base_lin_vel` lúc huấn luyện.
-2. Tạo `params/deploy.yaml` riêng cho từng policy, đúng thứ tự 8 term và scale/offset/action/joint map theo cấu hình run. Xác nhận observation 135 chiều và action 24 chiều bằng một phép chạy ONNX trên dữ liệu ghi từ robot/simulator.
-3. Kiểm tra cả hai policy và motion trong sim2sim bằng `unitree_mujoco`, đặc biệt thao tác ngồi cần mô hình ghế phù hợp.
-4. Khi các phép kiểm tra đạt, thêm hai state `type: Mimic` và đường chuyển trạng thái/tổ hợp nút riêng vào `config/config.yaml`. Không tái sử dụng tổ hợp nút của `Mimic_OneLeg`. Chọn `end_state` phù hợp với tư thế kết thúc; không mặc định quay về `Velocity` nếu robot đang ngồi hoặc cúi.
-5. Biên dịch lại controller, thử với robot treo đỡ và phương án dừng khẩn cấp.
-
-## Sơ đồ hiện trạng
-
-```mermaid
-flowchart LR
-  R[Robot R1 / LowState] --> F[FSM trong r1_ctrl]
-  F --> V[Velocity - đang hoạt động]
-  F --> M[Mimic OneLeg - đang hoạt động]
-  M --> O[Observation 129 chiều]
-  O --> P[ONNX OneLeg]
-  P --> C[LowCmd]
-  V --> C
-  C --> R
-  A[ONNX Sit Chair + sit_chair_deep.npz] -. cần 135 chiều, vị trí/vận tốc .-> I[Tích hợp observation và kiểm thử]
-  B[ONNX Crouch Walk + crouch_walk.npz] -. cần 135 chiều, vị trí/vận tốc .-> I
-  I -. sau khi đạt kiểm thử .-> F
-```
-
-## Lie to Stand (đã kích hoạt)
+Transition từ FixStand đã bị tắt: trong mô phỏng chỉ đứng dậy được 3/7 lần, khi thất bại robot vùng vẫy trên sàn. Phần dưới là thông tin của policy.
 
 | | |
 |---|---|
@@ -52,7 +39,7 @@ flowchart LR
 | deploy.yaml | Như `one_leg`, riêng `actions.scale` gấp 4 lần (đúng cấu hình huấn luyện) |
 | FSM | `Mimic_LieToStand` (id 6). Vào từ **FixStand** bằng **RB + X** (không vào được từ Passive); thoát về Passive bằng LT + B; hết 6.4 s tự chuyển sang **Velocity** |
 
-Khác với Sit Chair / Crouch Walk, policy này dùng observation 129 chiều (không cần ước lượng vị trí/vận tốc thân), giống `one_leg`, nên chạy được với controller hiện tại.
+Policy dùng observation 129 chiều (không cần ước lượng vị trí/vận tốc thân), giống `one_leg`.
 
 Điều kiện an toàn khi chạy thật:
 
@@ -68,5 +55,5 @@ Khác với Sit Chair / Crouch Walk, policy này dùng observation 129 chiều (
 - Motion: `config/policy/mimic/stand_to_lie/params/stand_to_lie.npz` (11.3 s, thu từ firmware gốc)
 - `deploy.yaml`: giống lie_to_stand (action scale 4x)
 - FSM: `Mimic_StandToLie` (id 7). Chỉ vào được từ **Velocity** bằng **RB + Y**; kết thúc -> **Passive**.
-- An toàn: robot đứng yên, phía sau trống ~1 m (pelvis lùi ~0.6 m). Muốn đứng dậy lại: L2 + Up (FixStand) rồi RB + X.
+- An toàn: robot đứng yên, phía sau trống ~1 m (pelvis lùi ~0.6 m). Đứng dậy lại đang tắt: phải nâng robot lên.
 - Eval mjlab: 64/64 hoàn thành, sai lệch body 3–9 cm. Chưa thử sim2sim / robot thật.

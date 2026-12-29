@@ -19,9 +19,10 @@ ACTIONS = {
     'passive': ('WEB_PASSIVE', {'FixStand'}, 'Passive'),
     'crouch_walk': ('WEB_CROUCH_WALK', {'Velocity'}, 'Mimic_CrouchWalk'),
     'stand': ('WEB_STAND', {'Passive', 'Velocity'}, 'FixStand'),
-    'velocity': ('WEB_VELOCITY', {'FixStand', 'Mimic_OneLeg', 'Mimic_SitChair', 'Mimic_CrouchWalk'}, 'Velocity'),
+    'velocity': ('WEB_VELOCITY', {'FixStand', 'Mimic_OneLeg', 'Mimic_CrouchWalk'}, 'Velocity'),
     'one_leg': ('WEB_ONE_LEG', {'Velocity'}, 'Mimic_OneLeg'),
-    'sit': ('WEB_SIT', {'Velocity'}, 'Mimic_SitChair'),
+    'sit_down': ('WEB_SIT_DOWN', {'Velocity'}, 'Mimic_SitDown'),
+    'stand_up': ('WEB_STAND_UP', {'SeatHold'}, 'Mimic_StandUp'),
 }
 
 
@@ -70,7 +71,7 @@ class DevelopmentService:
         if not self.binary.is_file():
             raise RuntimeError('Build r1_ctrl first: controller binary is missing.')
         help_result = subprocess.run([str(self.binary), '--help'], capture_output=True, text=True, timeout=5, check=True)
-        if not all(token in help_result.stdout for token in ('WEB_PASSIVE', 'WEB_CROUCH_WALK')):
+        if not all(token in help_result.stdout for token in ('WEB_PASSIVE', 'WEB_CROUCH_WALK', 'WEB_SIT_DOWN', 'WEB_STAND_UP')):
             raise RuntimeError('Rebuild r1_ctrl with the web command protocol.')
 
     def _status(self):
