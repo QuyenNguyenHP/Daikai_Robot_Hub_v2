@@ -3,10 +3,10 @@
 Runs in the ROS Python, in its own process, so image work never delays the lidar
 scan the gate depends on. It never sends robot commands.
 
-  aligned depth image + CameraInfo  newest frame only, processed at 10 Hz
+  aligned depth image + CameraInfo  newest frame only, processed at the camera rate (15 Hz)
   /depth_scan                       remembered obstacles around base_link (costmaps)
   depth.json                        the same obstacles for the Hub gate and page
-  depth.jpg, color.jpg              pictures: red obstacle in the front corridor of the
+  color.jpg                         every frame as a picture: red obstacle in the front corridor of the
                                     gate, orange at its edge, yellow beside it, green free floor ahead
   recorded.json                     with --record (while mapping): low obstacles in the map frame
   depth_requests/ -> depth_acks/    floor calibration, new mount
@@ -38,9 +38,10 @@ SCAN_QOS = QoSProfile(depth=5, reliability=ReliabilityPolicy.RELIABLE, history=H
 MAX_FRAME_AGE = 0.4
 POSE_WAIT_S = 1.0          # rf2o publishes odom -> base_link after the image was taken
 POSE_MAX_AGE = 0.6
-PICTURE_PERIOD = 0.4
+TIMER_S = 0.02             # looks for a new frame
+FRAME_PERIOD = 0.06        # a 30 FPS camera is processed at 15 Hz
 RECORD_PERIOD = 1.0
-FLOOR_FRAMES = 3           # frames in a row without free floor before it is reported
+FLOOR_FRAMES = 5           # frames in a row without free floor before it is reported
 COLOURS = {'free': (40, 170, 110), 'beside': (255, 205, 70), 'edge': (255, 130, 30), 'ahead': (255, 70, 80), 'stop': (255, 255, 255)}
 SCAN_RANGE = 3.6
 
@@ -85,12 +86,12 @@ class DepthNode(Node):
         self.info = None
         self.color = None
         self.last_stamp = 0.0
-        self.last_picture = 0.0
+        self.last_frame = 0.0
         self.recent = deque(maxlen=5)      # (time, camera points) for the calibration
-        self.waiting = deque(maxlen=10)    # frames waiting for the robot pose at their time
+        self.waiting = deque(maxlen=16)    # frames waiting for the robot pose at their time
         self.memory = obstacles.ObstacleMemory()
         self.recorder = MapRecorder() if record else None
-        self.unrecorded = deque(maxlen=10)  # frames waiting for the map pose at their time
+        self.unrecorded = deque(maxlen=16)  # frames waiting for the map pose at their time
         self.last_record = 0.0
         self.floor_missing = FLOOR_FRAMES   # not free until seen
         self.times = deque(maxlen=20)
@@ -99,7 +100,7 @@ class DepthNode(Node):
         self.create_subscription(Image, TOPICS['aligned_depth'], self.on_image, SENSOR_QOS)
         self.create_subscription(Image, TOPICS['color'], self.on_color, SENSOR_QOS)
         self.create_subscription(CameraInfo, TOPICS['aligned_depth_info'], self.on_info, SENSOR_QOS)
-        self.create_timer(0.1, self.on_timer)
+        self.create_timer(TIMER_S, self.on_timer)
 
     def on_image(self, message):
         self.image = message
@@ -135,7 +136,8 @@ class DepthNode(Node):
 
     def process(self):
         message, info = self.image, self.info
-        if message is None or info is None:
+        # Slightly less than the period: a camera frame that comes a little early still counts.
+        if message is None or info is None or time.monotonic() - self.last_frame < FRAME_PERIOD - TIMER_S:
             return
         self.image = None
         wall = self.get_clock().now().nanoseconds * 1e-9
@@ -144,7 +146,7 @@ class DepthNode(Node):
         if stamp <= self.last_stamp or not 0 <= age <= MAX_FRAME_AGE:
             return
         self.last_stamp = stamp
-        now = time.monotonic()
+        now = self.last_frame = time.monotonic()
         if (info.width, info.height) != (message.width, message.height):
             # The RealSense driver now and then publishes one frame that is not
             # aligned (480x270). Skip it; the last state ages and stops the robot
@@ -186,9 +188,7 @@ class DepthNode(Node):
             state['points'] = np.round(both, 3).tolist()
         self.state = state
         write(self.directory / 'depth.json', state)
-        if now - self.last_picture >= PICTURE_PERIOD:
-            self.last_picture = now
-            self.picture(image, marks)
+        self.picture(image, marks)
 
     def replay(self, waiting, now, frame, memory):
         """Hand waiting frames to `memory` once the robot pose at their time is known."""
@@ -250,36 +250,28 @@ class DepthNode(Node):
             return None
 
     def picture(self, image, marks):
-        """The depth and the colour picture with the same marks; both show the same pixels."""
-        small = image[::2, ::2]
-        valid = np.isfinite(small) & (small >= obstacles.MIN_DEPTH) & (small <= obstacles.MAX_DEPTH)
-        shade = np.where(valid, 220 - 180 * np.clip(small / obstacles.MAX_DEPTH, 0, 1), 12).astype(np.uint8)
-        depth = np.stack([shade] * 3, axis=2)
+        """The camera's own colour picture with the lane and obstacles; it is aligned with the depth."""
         color = self.color
-        # The camera's own colour image, aligned with the depth; a wrong-size frame is skipped.
-        if color is not None and (color.encoding not in ('rgb8', 'bgr8')
-                                  or (color.height, color.width) != image.shape):
-            color = None
-        if color is not None:
-            rows = np.frombuffer(color.data, dtype=np.uint8).reshape(color.height, color.step)
-            color = rows[:, :color.width * 3].reshape(color.height, color.width, 3)[:, :, ::-1 if color.encoding == 'bgr8' else 1]
-            color = color.copy()
+        # A wrong-size frame is skipped.
+        if color is None or color.encoding not in ('rgb8', 'bgr8') or (color.height, color.width) != image.shape:
+            return
+        rows = np.frombuffer(color.data, dtype=np.uint8).reshape(color.height, color.step)
+        color = rows[:, :color.width * 3].reshape(color.height, color.width, 3)[:, :, ::-1 if color.encoding == 'bgr8' else 1]
         lane = self.lane()
         if marks is not None and lane is not None:
-            rows, columns = np.nonzero(valid)
+            small = image[::2, ::2]
+            rows, columns = np.nonzero(np.isfinite(small) & (small >= obstacles.MIN_DEPTH) & (small <= obstacles.MAX_DEPTH))
+            # Each depth point colours 2 x 2 pixels: colour = (1 - strength) * picture + tint.
+            keep = np.full(small.shape + (1,), 256, dtype=np.uint16)
+            tint = np.zeros(small.shape + (3,), dtype=np.uint16)
             for name, mask in obstacles.lane_marks(*marks, lane).items():
-                y, x = rows[mask], columns[mask]
-                depth[y, x] = COLOURS[name]
-                if color is not None:
-                    strength = {'free': 0.25, 'stop': 0.9}.get(name, 0.5)
-                    tint = np.asarray(COLOURS[name]) * strength
-                    for dy in (0, 1):
-                        for dx in (0, 1):
-                            at = (np.minimum(2 * y + dy, color.shape[0] - 1), np.minimum(2 * x + dx, color.shape[1] - 1))
-                            color[at] = color[at] * (1 - strength) + tint
-        self.save('depth.jpg', Picture.fromarray(depth).resize((depth.shape[1] * 2, depth.shape[0] * 2), Picture.NEAREST))
-        if color is not None:
-            self.save('color.jpg', Picture.fromarray(color))
+                strength = {'free': 0.25, 'stop': 0.9}.get(name, 0.5)
+                keep[rows[mask], columns[mask]] = int(256 * (1 - strength))
+                tint[rows[mask], columns[mask]] = (np.asarray(COLOURS[name]) * strength * 256).astype(np.uint16)
+            height, width = color.shape[:2]
+            keep, tint = (a.repeat(2, axis=0).repeat(2, axis=1)[:height, :width] for a in (keep, tint))
+            color = ((color * keep + tint) >> 8).astype(np.uint8)
+        self.save('color.jpg', Picture.fromarray(np.ascontiguousarray(color)))
 
     def save(self, name, picture):
         tmp = self.directory / ('.%s.tmp' % name)

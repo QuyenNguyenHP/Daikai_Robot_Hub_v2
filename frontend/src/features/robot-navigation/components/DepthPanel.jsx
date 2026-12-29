@@ -1,20 +1,35 @@
 import { useEffect, useState } from 'react'
-import { calibrateDepth, getDepthPictureUrl, setDepthForward } from '../api.js'
+import { calibrateDepth, getCameraPictureUrl, setDepthForward } from '../api.js'
 
-const PICTURE_MS = 500
+const PICTURE_MS = 66      // 15 pictures a second, like the camera
+const RETRY_MS = 500
 
-// The picture is loaded again as long as the worker sends frames.
+// Pictures are loaded as long as the worker sends frames.
 const isLive = (depth) => Boolean(depth?.running && depth.age_s != null && depth.age_s < 1.5)
 
 export function CameraView({ depth }) {
-  const [version, setVersion] = useState(0)
+  const [picture, setPicture] = useState(null)
   const live = isLive(depth)
 
   useEffect(() => {
     if (!live) return undefined
-    setVersion(Date.now())
-    const timer = window.setInterval(() => setVersion(Date.now()), PICTURE_MS)
-    return () => window.clearInterval(timer)
+    // The next picture is asked for only when the last one is here: on a slow
+    // connection the rate drops, but the picture never lags behind.
+    let timer
+    let active = true
+    const load = () => {
+      const started = performance.now()
+      const image = new Image()
+      const next = (wait) => { if (active) timer = window.setTimeout(load, wait) }
+      image.onload = () => {
+        if (active) setPicture(image.src)
+        next(Math.max(0, PICTURE_MS - (performance.now() - started)))
+      }
+      image.onerror = () => next(RETRY_MS)
+      image.src = getCameraPictureUrl(Date.now())
+    }
+    load()
+    return () => { active = false; window.clearTimeout(timer) }
   }, [live])
 
   const front = depth?.directions?.front
@@ -26,9 +41,9 @@ export function CameraView({ depth }) {
         <div><p className="eyebrow">D415 · RGB</p><h2>Obstacle detection</h2></div>
         <span className={`status-pill ${depth?.ready && !depth.blind && !front?.blocked && depth.floor_clear ? 'live' : ''}`}><i />{pill}</span>
       </div>
-      {live && version > 0
+      {live && picture
         ? <div className="navigation-picture-frame">
-          <img className="navigation-picture" src={getDepthPictureUrl('color', version)} alt="D415 colour picture with the lane ahead and obstacles" />
+          <img className="navigation-picture" src={picture} alt="D415 colour picture with the lane ahead and obstacles" />
           {side && <span className={`navigation-side ${side} ${front.blocked ? 'blocked' : ''}`} aria-label={`Obstacle on the ${side}`}>{side === 'left' ? '◀' : '▶'}</span>}
         </div>
         : <div className="navigation-picture navigation-picture-empty">Start the D415 and load a map to see the camera.</div>}

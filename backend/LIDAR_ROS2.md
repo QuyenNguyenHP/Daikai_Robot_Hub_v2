@@ -118,7 +118,7 @@ D415 covers them ahead of the robot only. Keep the remote stop ready.
 
 The D415 sits on the head and looks ahead and down. While mapping or with a map loaded,
 [depth_worker.py](features/robot_navigation/depth_worker.py) processes the newest
-aligned depth image at 10 Hz ([depth_obstacles.py](features/robot_navigation/depth_obstacles.py)):
+aligned depth image at 15 Hz ([depth_obstacles.py](features/robot_navigation/depth_obstacles.py)):
 
 1. **Floor.** The calibration gives camera height and tilt. Each frame is adjusted
    to the floor it sees (at most 6° and 8 cm), because the robot sways.
@@ -138,7 +138,7 @@ stops or slows the robot, also when it is remembered below the camera view; the 
 
 **Free floor ahead.** Driving ahead also needs floor in at least 70% of the 5 cm
 cells of the front corridor, from the nearest floor in the picture to the stop
-line (at least 20 cm). After three frames in a row without it (0.3 s) the page shows "no free
+line (at least 20 cm). After five frames in a row without it (0.3 s) the page shows "no free
 floor ahead" and the robot can only turn. This also stops it at steps down, and at
 shiny or black floor without depth.
 
@@ -171,7 +171,7 @@ the D415 records tables, chairs and boxes below the lidar plane, saved beside it
   says that low obstacles are not recorded. Frames count only within 2.5 m, with the floor in
   the picture and when the robot turns slower than 0.5 rad/s.
 - **Seen several times.** Each frame adds 1 to a 5 cm cell with an obstacle and takes
-  1 from a cell with floor. A cell is kept from 8 points on, seen over at least
+  1 from a cell with floor. A cell is kept from 12 points on, seen over at least
   1.5 s. People walking past are mostly left out; a person who stood still stays until
   the camera sees that floor again.
 - **Save map** stores both layers. Cells within 20 cm of a lidar wall are dropped, so

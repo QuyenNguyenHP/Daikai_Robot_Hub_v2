@@ -36,7 +36,7 @@ class DepthMonitor:
         """Files the worker expects; call before it starts."""
         for name in ('depth_requests', 'depth_acks'):
             self._path(name).mkdir(parents=True, exist_ok=True)
-        for name in ('depth.json', 'depth.jpg', 'color.jpg'):
+        for name in ('depth.json', 'color.jpg'):
             try:
                 self._path(name).unlink()
             except FileNotFoundError:
@@ -81,8 +81,8 @@ class DepthMonitor:
         self._apply(mount)
         return depth_obstacles.describe(mount)
 
-    def picture(self, name='depth.jpg'):
-        path = self._path(name)
+    def picture(self):
+        path = self._path('color.jpg')
         return path if path is not None and path.is_file() else None
 
     def state(self, settings):

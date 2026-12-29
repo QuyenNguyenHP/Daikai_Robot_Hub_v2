@@ -34,7 +34,6 @@ GET /api/robot/manual-arm/settings manual_arm_settings
 GET /api/robot/mode robot_mode
 WS /api/robot/mode/ws robot_mode_websocket
 GET /api/robot/navigation/color.jpg navigation_color_picture
-GET /api/robot/navigation/depth.jpg navigation_depth_picture
 POST /api/robot/navigation/depth/calibrate calibrate_navigation_depth
 POST /api/robot/navigation/depth/mount set_navigation_depth_mount
 POST /api/robot/navigation/heartbeat navigation_heartbeat

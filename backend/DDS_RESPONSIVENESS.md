@@ -69,7 +69,7 @@ takes a short lock of its own, never the lidar lifecycle lock, and never an RPC.
 Navigation reuses `stream_velocity` and never retries a goal or velocity after an
 unknown outcome. The D415 obstacle worker
 (`features/robot_navigation/depth_worker.py`) is one more ROS subprocess, also while mapping, with
-BestEffort/KeepLast(1) image readers at 10 Hz; the gate reads its newest file only.
+BestEffort/KeepLast(1) image readers at 15 Hz; the gate reads its newest file only.
 The lidar odometry takes the robot heading from the existing 20 Hz IMU reader
 (`Ros2LidarService.record_imu`), which only writes a small file and takes no lock.
 Hardware-free tests: `test_lidar_navigation.py`, `test_depth_obstacles.py`,

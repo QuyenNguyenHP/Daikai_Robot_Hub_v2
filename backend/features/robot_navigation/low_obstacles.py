@@ -20,8 +20,8 @@ RECORD_RANGE = 2.5         # farther depth is too coarse for a map
 # One frame with an obstacle in a cell counts +1, one with floor there -1. A
 # person walking past stays in a cell for less than MIN_SPAN_S; one who
 # stood there is removed when the camera sees the floor again.
-MIN_SCORE = 8
-MAX_SCORE = 25
+MIN_SCORE = 12             # 15 frames a second
+MAX_SCORE = 38
 MIN_SPAN_S = 1.5
 # The lidar already has the walls. D415 cells beside them would only make
 # walls thicker and doorways narrower.

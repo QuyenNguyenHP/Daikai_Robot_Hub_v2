@@ -21,21 +21,12 @@ def change_mount(request, change):
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
-def picture_response(request, name):
-    path = request.app.state.ros2_lidar.depth.picture(name)
+@router.get('/api/robot/navigation/color.jpg')
+def navigation_color_picture(request: Request):
+    path = request.app.state.ros2_lidar.depth.picture()
     if path is None:
         raise HTTPException(status_code=404, detail='No D415 picture yet.')
     return FileResponse(str(path), media_type='image/jpeg', headers={'Cache-Control': 'no-store'})
-
-
-@router.get('/api/robot/navigation/depth.jpg')
-def navigation_depth_picture(request: Request):
-    return picture_response(request, 'depth.jpg')
-
-
-@router.get('/api/robot/navigation/color.jpg')
-def navigation_color_picture(request: Request):
-    return picture_response(request, 'color.jpg')
 
 
 @router.post('/api/robot/navigation/depth/calibrate')
